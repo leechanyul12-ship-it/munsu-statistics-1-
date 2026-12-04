@@ -4,7 +4,7 @@ import {
   getFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, setDoc, query, orderBy, serverTimestamp
 } from 'firebase/firestore';
 import {
-  Plus, Users, BarChart3, Table2, FileText, Trash2, ArrowLeft, CheckCircle2, Printer,
+  Plus, Users, BarChart3, Table2, FileText, Trash2, ArrowLeft, Printer,
   ListOrdered, Sparkles, Send, QrCode, Lock, Unlock, ShieldCheck, Download, Heart,
   MessageSquare, Award, X, UserPlus, UserMinus, LogOut, AlertCircle, RefreshCw, ArrowRightLeft
 } from 'lucide-react';
@@ -28,6 +28,7 @@ const MAX_GROUPS_PER_CLASS = 7;
 const MAX_GROUP_MEMBERS = 5;
 const MAX_SURVEY_RESPONSES = 25;
 const MAX_USER_PARTICIPATIONS = 7;
+const UNIT_PRESETS = ['분', '시간', '회', '개', '권', 'cm', 'kg', 'km', '원', '점'];
 
 const GUIDE_TEMPLATES = [
   { label: '최빈 계급 분석', text: '• 가장 도수가 큰 계급은 (   ) 이상 (   ) 미만으로, 전체의 (   )%를 차지한다.\n' },
@@ -43,6 +44,14 @@ function parseStudentId(rawId) {
   const stuNum = Number(clean.slice(2, 4));
   if (stuNum < 1 || stuNum > 35) return null;
   return { studentId: clean, className: `${clean[1]}반` };
+}
+
+function getStudentMission(survey, studentId) {
+  if (!survey || !studentId) return { stem: false, table: false, hist: false, poly: false };
+  if (survey.memberMissions && survey.memberMissions[studentId]) {
+    return survey.memberMissions[studentId];
+  }
+  return survey.missionStatus || { stem: false, table: false, hist: false, poly: false };
 }
 
 function computeStats(values) {
@@ -197,6 +206,10 @@ export default function App() {
     if (classSurveys.length >= MAX_GROUPS_PER_CLASS) {
       return alert(`우리 반은 최대 ${MAX_GROUPS_PER_CLASS}개 모둠까지만 개설할 수 있습니다.`);
     }
+    const cleanUnit = unit.trim().replace(/[()]/g, '');
+    if (!cleanUnit || /\d/.test(cleanUnit)) {
+      return alert('단위 칸에는 숫자를 빼고 순수 단위만 입력해 주세요! (예: 10분 X → 분 O)');
+    }
     const randomGraphMission = Math.random() < 0.5 ? 'hist' : 'poly';
     const docRef = await addDoc(collection(db, 'surveys'), {
       className: currentUser.className,
@@ -204,14 +217,14 @@ export default function App() {
       leaderId: currentUser.studentId,
       memberList: [{ studentId: currentUser.studentId, studentName: currentUser.studentName, role: '모둠장' }],
       topic: topic.trim(),
-      unit: unit.trim(),
+      unit: cleanUnit,
       pin: roomPin.trim(),
       isLocked: false,
       entries: [],
       classStart: 0,
       classWidth: 10,
       randomGraphMission,
-      missionStatus: { stem: false, table: false, hist: false, poly: false },
+      memberMissions: {},
       interpretation: '',
       rubricAnalysis: 20,
       individualSubmissions: [],
@@ -287,6 +300,8 @@ export default function App() {
     );
   }
 
+  const myMission = currentUser && myGroup ? getStudentMission(myGroup, currentUser.studentId) : {};
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
       <header className="bg-indigo-600 text-white shadow-sm no-print">
@@ -333,10 +348,11 @@ export default function App() {
                 <span className="text-slate-400 ml-1">(6회 이상 또는 남은 빈방 모두 참여 시 만점)</span>
               </div>
               {myGroup && (
-                <div className="flex flex-wrap gap-1">
-                  <Badge label="줄기와잎" done={myGroup.missionStatus?.stem} />
-                  <Badge label="도수분포표" done={myGroup.missionStatus?.table} />
-                  <Badge label={myGroup.randomGraphMission === 'poly' ? '다각형(랜덤)' : '히스토그램(랜덤)'} done={myGroup.missionStatus?.[myGroup.randomGraphMission || 'hist']} />
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="font-bold text-slate-500 mr-0.5">내 미션:</span>
+                  <Badge label="줄기와잎" done={myMission.stem} />
+                  <Badge label="도수분포표" done={myMission.table} />
+                  <Badge label={myGroup.randomGraphMission === 'poly' ? '다각형(랜덤)' : '히스토그램(랜덤)'} done={myMission[myGroup.randomGraphMission || 'hist']} />
                 </div>
               )}
             </div>
@@ -358,13 +374,47 @@ export default function App() {
                 {classSurveys.map((s) => <div key={s.id}>• {s.groupName}: {s.topic}</div>)}
               </div>
             )}
-            <form onSubmit={handleCreateSurvey} className="space-y-3">
+            <form onSubmit={handleCreateSurvey} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
-                <input type="text" required placeholder="모둠 이름 (예: 1모둠)" value={groupName} onChange={(e) => setGroupName(e.target.value)} className="border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
-                <input type="text" required maxLength={6} placeholder="방 비밀번호 (4자리)" value={roomPin} onChange={(e) => setRoomPin(e.target.value)} className="border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">모둠 이름 *</label>
+                  <input type="text" required placeholder="예: 1모둠" value={groupName} onChange={(e) => setGroupName(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">방 비밀번호 (4자리) *</label>
+                  <input type="text" required maxLength={6} placeholder="예: 1234" value={roomPin} onChange={(e) => setRoomPin(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
+                </div>
               </div>
-              <input type="text" required placeholder="조사 주제 (예: 하루 평균 스마트폰 사용 시간)" value={topic} onChange={(e) => setTopic(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
-              <input type="text" required placeholder="단위 (예: 분, 회, 권)" value={unit} onChange={(e) => setUnit(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">조사 주제 *</label>
+                <input type="text" required placeholder="예: 하루 평균 식사 시간, 일주일 독서량" value={topic} onChange={(e) => setTopic(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">측정 단위 선택 또는 직접 입력 (숫자 입력 금지!) *</label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {UNIT_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setUnit(preset)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                        unit === preset ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-indigo-50'
+                      }`}
+                    >
+                      ({preset})
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  required
+                  placeholder="위 버튼 선택 또는 순수 단위만 입력 (예: 분)"
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value.replace(/[0-9]/g, ''))}
+                  className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm font-bold"
+                />
+                <p className="text-[11px] text-rose-600 mt-1">※ '10분'처럼 숫자를 쓰지 말고 '분'만 입력하세요!</p>
+              </div>
               <button type="submit" className="w-full bg-indigo-600 text-white font-bold py-3 rounded-xl text-sm">모둠 방 생성하기</button>
             </form>
           </div>
@@ -398,7 +448,7 @@ export default function App() {
                             <span className="text-xs font-bold bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded">{s.groupName} ({members.length}/{MAX_GROUP_MEMBERS}명)</span>
                             {isMyGroup && <span className="text-xs font-bold bg-indigo-600 text-white px-2 py-0.5 rounded">내 모둠</span>}
                             {iAnswered ? <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">✓ 참여완료</span> : (!isFull && !s.isLocked && currentPhase === 1 && <span className="text-xs font-bold bg-rose-100 text-rose-700 px-2 py-0.5 rounded">미참여</span>)}
-                            {(s.isLocked || isFull || currentPhase === 2) && <span className="text-xs font-semibold bg-amber-100 text-amber-800 px-2 py-0.5 rounded flex items-center gap-1"><Lock className="w-3 h-3" /> {isFull ? '25명 마감' : '마감'}</span>}
+                            {(s.isLocked || isFull || currentPhase === 2) && <span className="text-xs font-semibold bg-amber-100 text-amber-800 px-2 py-0.5 rounded flex items-center gap-1"><Lock className="w-3 h-3" /> {isFull ? '25명 마감' : '설문 종료'}</span>}
                           </div>
                           <button onClick={(e) => handleDeleteSurvey(s, e)} className="text-slate-400 hover:text-rose-500 p-1"><Trash2 className="w-4 h-4" /></button>
                         </div>
@@ -444,9 +494,6 @@ export default function App() {
   );
 }
 
-/* =========================================================
-   원 자료 상단 참고 패널 (2번 줄기와 잎, 3번 표·그래프 탭 공통 표시)
-   ========================================================= */
 function RawDataReferencePanel({ entries, unit }) {
   const [sortAsc, setSortAsc] = useState(true);
   if (!entries || entries.length === 0) return null;
@@ -481,7 +528,7 @@ function RawDataReferencePanel({ entries, unit }) {
         {list.map((val, i) => (
           <span
             key={i}
-            className="bg-white border border-slate-300 px-2.5 py-1 rounded-lg text-xs font-extrabold text-slate-800 shadow-2xs"
+            className="bg-white border border-slate-300 px-2.5 py-1 rounded-lg text-xs font-extrabold text-slate-800"
           >
             {val}{unit}
           </span>
@@ -514,13 +561,18 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
   const isLeader = survey.leaderId === currentUser.studentId;
   const isSurveyClosed = survey.isLocked || entries.length >= MAX_SURVEY_RESPONSES || currentPhase === 2;
   const randomGraphMission = survey.randomGraphMission || 'hist';
-  const missionStatus = survey.missionStatus || {};
+  const myMission = getStudentMission(survey, currentUser.studentId);
 
   const handleToggleLock = async () => {
     if (currentPhase === 2) return alert('2차시 단계에서는 투표를 다시 열 수 없습니다.');
-    const pin = window.prompt('비밀번호를 입력하세요.');
-    if (pin !== survey.pin && pin !== TEACHER_PIN) return pin !== null && alert('비밀번호 불일치');
-    await updateDoc(doc(db, 'surveys', survey.id), { isLocked: !survey.isLocked });
+    if (!survey.isLocked) {
+      if (!window.confirm('설문 수집을 종료(마감)할까요?\n마감하면 더 이상 새 응답이 들어오지 않아 표와 상대도수를 안정적으로 계산할 수 있습니다.')) return;
+      await updateDoc(doc(db, 'surveys', survey.id), { isLocked: true });
+    } else {
+      const pin = window.prompt('마감된 설문을 다시 열려면 모둠 비밀번호 또는 교사 비밀번호를 입력하세요.');
+      if (pin !== survey.pin && pin !== TEACHER_PIN) return pin !== null && alert('비밀번호 불일치');
+      await updateDoc(doc(db, 'surveys', survey.id), { isLocked: false });
+    }
   };
 
   const handleKickMember = async (target) => {
@@ -535,7 +587,7 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
 
   const handleAddVote = async (e) => {
     e.preventDefault();
-    if (isSurveyClosed || entries.length >= MAX_SURVEY_RESPONSES) return alert('마감된 설문입니다.');
+    if (isSurveyClosed || entries.length >= MAX_SURVEY_RESPONSES) return alert('종료(마감)된 설문입니다.');
     if (myTotalAnswered >= MAX_USER_PARTICIPATIONS) return alert(`인당 최대 ${MAX_USER_PARTICIPATIONS}회까지만 참여 가능합니다.`);
     const num = Number(singleVal);
     if (singleVal.trim() === '' || isNaN(num)) return;
@@ -555,8 +607,7 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
   const handleSaveClassSetting = async () => {
     await updateDoc(doc(db, 'surveys', survey.id), {
       classStart: Number(classStart),
-      classWidth: Math.max(1, Number(classWidth)),
-      missionStatus: { stem: missionStatus.stem || false, table: false, hist: false, poly: false }
+      classWidth: Math.max(1, Number(classWidth))
     });
     setSavedNotice(true); setTimeout(() => setSavedNotice(false), 2000);
   };
@@ -566,8 +617,12 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
     setSavedNotice(true); setTimeout(() => setSavedNotice(false), 2000);
   };
 
-  const handleCompleteMission = async (key) => {
-    if (!missionStatus[key]) await updateDoc(doc(db, 'surveys', survey.id), { [`missionStatus.${key}`]: true });
+  // 개인별 독립 미션 완료 처리 (모둠원 간 공유 X)
+  const handleCompleteMyMission = async (key) => {
+    const updated = { ...myMission, [key]: true };
+    await updateDoc(doc(db, 'surveys', survey.id), {
+      [`memberMissions.${currentUser.studentId}`]: updated
+    });
   };
 
   const stats = useMemo(() => computeStats(values), [values]);
@@ -600,12 +655,12 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
             <div>
               <div className="flex flex-wrap items-center gap-2 mb-1">
                 <span className="text-xs font-bold bg-indigo-100 text-indigo-700 px-2.5 py-0.5 rounded">{survey.className} · {survey.groupName}</span>
-                <button onClick={handleToggleLock} className={`text-xs font-bold px-2.5 py-0.5 rounded flex items-center gap-1 ${isSurveyClosed ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                  {isSurveyClosed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />} {isSurveyClosed ? '마감됨' : '진행 중'}
-                </button>
+                <span className={`text-xs font-bold px-2.5 py-0.5 rounded flex items-center gap-1 ${isSurveyClosed ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                  {isSurveyClosed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />} {isSurveyClosed ? '설문 종료됨' : '설문 진행 중'}
+                </span>
               </div>
               <h2 className="text-xl font-bold">{survey.topic}</h2>
-              <p className="text-xs text-slate-500">단위: {survey.unit} · 응답: {values.length}/{MAX_SURVEY_RESPONSES}명</p>
+              <p className="text-xs text-slate-500">단위: ({survey.unit}) · 응답: {values.length}/{MAX_SURVEY_RESPONSES}명</p>
             </div>
             <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl">
               <TabBtn active={activeTab === 'vote'} onClick={() => setActiveTab('vote')} icon={<Send className="w-3.5 h-3.5" />} label="1. 설문" />
@@ -627,28 +682,58 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
                 </span>
               ))}
             </div>
-            {isMember && <span className="text-indigo-700 font-bold">🎯 직접 제작: 줄기와잎(필수) + 도수분포표(필수) + {randomGraphMission === 'poly' ? '다각형(랜덤)' : '히스토그램(랜덤)'}</span>}
+            {isMember && <span className="text-indigo-700 font-bold">🎯 내 개별 과제: 줄기와잎(필수) + 도수분포표(필수) + {randomGraphMission === 'poly' ? '다각형(랜덤)' : '히스토그램(랜덤)'}</span>}
           </div>
         </div>
       </div>
 
       {activeTab === 'vote' && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div className="bg-white rounded-2xl border border-slate-200 p-5">
-            <h3 className="font-bold text-base mb-2">내 응답 제출하기</h3>
-            {iAlreadyVoted ? (
-              <div className="bg-emerald-50 text-emerald-800 p-4 rounded-xl text-xs font-bold">✓ 이미 응답했습니다!</div>
-            ) : isSurveyClosed ? (
-              <div className="bg-amber-50 text-amber-800 p-4 rounded-xl text-xs font-bold">마감된 설문입니다.</div>
-            ) : myTotalAnswered >= MAX_USER_PARTICIPATIONS ? (
-              <div className="bg-amber-50 text-amber-800 p-4 rounded-xl text-xs font-bold">최대 {MAX_USER_PARTICIPATIONS}회 참여 완료</div>
-            ) : (
-              <form onSubmit={handleAddVote} className="flex gap-2">
-                <input type="number" step="any" required placeholder={`숫자 (${survey.unit})`} value={singleVal} onChange={(e) => setSingleVal(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-bold" />
-                <button type="submit" className="bg-indigo-600 text-white font-bold px-4 py-2 rounded-lg text-sm shrink-0">제출</button>
-              </form>
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+              <h3 className="font-bold text-base mb-2">내 응답 제출하기</h3>
+              {iAlreadyVoted ? (
+                <div className="bg-emerald-50 text-emerald-800 p-4 rounded-xl text-xs font-bold">✓ 이미 응답했습니다!</div>
+              ) : isSurveyClosed ? (
+                <div className="bg-amber-50 text-amber-800 p-4 rounded-xl text-xs font-bold">설문이 종료(마감)되었습니다.</div>
+              ) : myTotalAnswered >= MAX_USER_PARTICIPATIONS ? (
+                <div className="bg-amber-50 text-amber-800 p-4 rounded-xl text-xs font-bold">최대 {MAX_USER_PARTICIPATIONS}회 참여 완료</div>
+              ) : (
+                <form onSubmit={handleAddVote} className="flex gap-2">
+                  <input type="number" step="any" required placeholder={`숫자만 (${survey.unit})`} value={singleVal} onChange={(e) => setSingleVal(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-bold" />
+                  <button type="submit" className="bg-indigo-600 text-white font-bold px-4 py-2 rounded-lg text-sm shrink-0">제출</button>
+                </form>
+              )}
+            </div>
+
+            {/* 모둠원 전용 설문 수집 종료 버튼 */}
+            {isMember && (
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <h4 className="font-bold text-sm mb-1">설문 수집 마감 제어</h4>
+                <p className="text-xs text-slate-500 mb-3">
+                  충분한 인원이 모였으면 아래 버튼을 눌러 설문을 종료하세요. 종료해야 표·상대도수 계산 중 숫자가 바뀌지 않습니다.
+                </p>
+                {!isSurveyClosed ? (
+                  <button
+                    type="button"
+                    onClick={handleToggleLock}
+                    className="w-full flex items-center justify-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2.5 rounded-xl text-xs shadow-sm"
+                  >
+                    <Lock className="w-4 h-4" /> 1. 설문 수집 종료(마감)하기
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleToggleLock}
+                    className="w-full flex items-center justify-center gap-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold py-2.5 rounded-xl text-xs"
+                  >
+                    <Unlock className="w-4 h-4" /> 설문 종료됨 (다시 열기)
+                  </button>
+                )}
+              </div>
             )}
           </div>
+
           <div className="md:col-span-2 bg-white rounded-2xl border border-slate-200 p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-bold text-base">수집된 자료 ({entries.length}/{MAX_SURVEY_RESPONSES}명)</h3>
@@ -676,13 +761,25 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
 
       {activeTab === 'stem' && (
         <div>
+          {isMember && !isSurveyClosed && entries.length > 0 && (
+            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900">
+              <span>⚠️ 설문이 아직 진행 중이라 친구들이 응답하면 자료 개수가 바뀔 수 있습니다. 먼저 설문을 종료하세요!</span>
+              <button onClick={handleToggleLock} className="bg-rose-600 text-white font-bold px-3 py-1.5 rounded-lg shrink-0">지금 설문 종료하기</button>
+            </div>
+          )}
           <RawDataReferencePanel entries={entries} unit={survey.unit} />
-          <StemSection survey={survey} stemAndLeaf={stemAndLeaf} isMember={isMember} isCompleted={!!missionStatus.stem} onComplete={() => handleCompleteMission('stem')} />
+          <StemSection survey={survey} stemAndLeaf={stemAndLeaf} isMember={isMember} isCompleted={!!myMission.stem} onComplete={() => handleCompleteMyMission('stem')} />
         </div>
       )}
 
       {activeTab === 'freq' && (
         <div className="space-y-6">
+          {isMember && !isSurveyClosed && entries.length > 0 && (
+            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900">
+              <span>⚠️ 설문이 아직 진행 중이라 새 응답이 들어오면 <strong>상대도수</strong> 정답이 바뀔 수 있습니다!</span>
+              <button onClick={handleToggleLock} className="bg-rose-600 text-white font-bold px-3 py-1.5 rounded-lg shrink-0">지금 설문 종료하기</button>
+            </div>
+          )}
           <RawDataReferencePanel entries={entries} unit={survey.unit} />
           {isMember && (
             <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-end justify-between gap-4">
@@ -702,8 +799,8 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
             </div>
           )}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <FreqTableSection survey={survey} freqTable={freqTable} totalCount={values.length} isMember={isMember} isCompleted={!!missionStatus.table} onComplete={() => handleCompleteMission('table')} />
-            <GraphSection survey={survey} freqTable={freqTable} isMember={isMember} randomGraphMission={randomGraphMission} isHistCompleted={!!missionStatus.hist} isPolyCompleted={!!missionStatus.poly} onCompleteHist={() => handleCompleteMission('hist')} onCompletePoly={() => handleCompleteMission('poly')} />
+            <FreqTableSection survey={survey} freqTable={freqTable} totalCount={values.length} isMember={isMember} isCompleted={!!myMission.table} onComplete={() => handleCompleteMyMission('table')} />
+            <GraphSection survey={survey} freqTable={freqTable} isMember={isMember} randomGraphMission={randomGraphMission} isHistCompleted={!!myMission.hist} isPolyCompleted={!!myMission.poly} onCompleteHist={() => handleCompleteMyMission('hist')} onCompletePoly={() => handleCompleteMyMission('poly')} />
           </div>
         </div>
       )}
@@ -795,7 +892,7 @@ function StemSection({ survey, stemAndLeaf, isMember, isCompleted, onComplete })
     return (
       <div className="bg-white rounded-2xl border p-6">
         <div className="flex justify-between items-center mb-4">
-          <h3 className="font-bold text-lg">줄기와 잎 그림 {isCompleted && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full ml-2">✓ 필수 통과(6점)</span>}</h3>
+          <h3 className="font-bold text-lg">줄기와 잎 그림 {isCompleted && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full ml-2">✓ 내 미션 통과(6점)</span>}</h3>
           <span className="text-xs bg-amber-50 text-amber-800 px-3 py-1 rounded-lg">범례: {stemAndLeaf[0].stem} | {stemAndLeaf[0].leaves[0]} = {stemAndLeaf[0].stem * 10 + stemAndLeaf[0].leaves[0]}{survey.unit}</span>
         </div>
         <table className="max-w-md mx-auto w-full text-center border rounded-xl overflow-hidden">
@@ -810,11 +907,11 @@ function StemSection({ survey, stemAndLeaf, isMember, isCompleted, onComplete })
       const arr = (userLeaves[r.stem] || '').trim().split(/[\s,]+/).filter(Boolean).map(Number);
       if (arr.length !== r.leaves.length || arr.some((v, i) => v !== r.leaves[i])) return setErr(`줄기 [${r.stem}]의 잎 숫자 또는 크기순 정렬을 확인하세요.`);
     }
-    setErr(''); onComplete(); alert('줄기와 잎 그림 필수 미션 통과!');
+    setErr(''); onComplete(); alert('내 줄기와 잎 그림 미션 통과! (6점 획득)');
   };
   return (
     <div className="bg-white rounded-2xl border-2 border-amber-400 p-6">
-      <span className="text-xs font-extrabold bg-amber-500 text-white px-2.5 py-0.5 rounded">필수 직접 제작 (6점)</span>
+      <span className="text-xs font-extrabold bg-amber-500 text-white px-2.5 py-0.5 rounded">개인별 필수 제작 (6점)</span>
       <h3 className="font-bold text-lg mt-1 mb-1">줄기와 잎 그림 직접 완성하기</h3>
       <p className="text-xs text-slate-500 mb-4">각 줄기의 잎(일의 자리)을 작은 값부터 띄어쓰기로 입력하세요. (예: 1 3 5)</p>
       <table className="max-w-md mx-auto w-full text-center border mb-4">
@@ -836,7 +933,7 @@ function FreqTableSection({ survey, freqTable, totalCount, isMember, isCompleted
       <div className="bg-white rounded-2xl border p-5">
         <div className="flex justify-between items-center mb-3">
           <h3 className="font-bold text-base">도수분포표 및 상대도수</h3>
-          {isCompleted && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">✓ 필수 통과(7점)</span>}
+          {isCompleted && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">✓ 내 미션 통과(7점)</span>}
         </div>
         <table className="w-full text-xs text-center border">
           <thead className="bg-slate-100 font-bold border-b"><tr><th className="py-2 border-r">계급({survey.unit})</th><th className="py-2 border-r">계급값</th><th className="py-2 border-r">도수</th><th className="py-2">상대도수</th></tr></thead>
@@ -855,11 +952,11 @@ function FreqTableSection({ survey, freqTable, totalCount, isMember, isCompleted
       if (Number(row.count) !== r.count || row.count === '' || row.count === undefined) return setErr(`${i + 1}번째 도수 오류`);
       if (Math.abs(Number(row.rel) - r.relFreq) > 0.015 || !row.rel) return setErr(`${i + 1}번째 상대도수 오류(소수 둘째자리)`);
     }
-    setErr(''); onComplete(); alert('도수분포표 필수 미션 통과!');
+    setErr(''); onComplete(); alert('내 도수분포표 미션 통과! (7점 획득)');
   };
   return (
     <div className="bg-white rounded-2xl border-2 border-amber-400 p-5">
-      <span className="text-xs font-extrabold bg-amber-500 text-white px-2 py-0.5 rounded">필수 직접 제작 (7점)</span>
+      <span className="text-xs font-extrabold bg-amber-500 text-white px-2 py-0.5 rounded">개인별 필수 제작 (7점)</span>
       <h3 className="font-bold text-base mt-1 mb-2">도수분포표 빈칸 채우기</h3>
       <table className="w-full text-xs text-center border mb-3">
         <thead className="bg-slate-100 font-bold border-b"><tr><th className="py-1.5 border-r">계급</th><th className="py-1.5 border-r">계급값</th><th className="py-1.5 border-r">도수</th><th className="py-1.5">상대도수</th></tr></thead>
@@ -892,7 +989,7 @@ function GraphSection({ survey, freqTable, isMember, randomGraphMission, isHistC
       <div className="bg-white rounded-2xl border p-5">
         <div className="flex justify-between items-center mb-3">
           <h3 className="font-bold text-base">히스토그램 & 도수분포다각형</h3>
-          {isDone && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">✓ 랜덤 미션 통과(7점)</span>}
+          {isDone && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">✓ 내 미션 통과(7점)</span>}
         </div>
         <ChartSvg rows={freqTable} unit={survey.unit} showHist={true} showPoly={true} />
       </div>
@@ -906,11 +1003,11 @@ function GraphSection({ survey, freqTable, isMember, randomGraphMission, isHistC
     for (let i = 0; i < target.length; i++) {
       if (Number(curArr[i]) !== target[i]) return setErr(isHist ? `${freqTable[i].min}~${freqTable[i].max} 막대 높이 오류` : '양 끝점(0) 또는 계급 중앙 점 높이 오류');
     }
-    setErr(''); isHist ? onCompleteHist() : onCompletePoly(); alert('그래프 랜덤 미션 통과!');
+    setErr(''); isHist ? onCompleteHist() : onCompletePoly(); alert('내 그래프 랜덤 미션 통과! (7점 획득)');
   };
   return (
     <div className="bg-white rounded-2xl border-2 border-amber-400 p-5">
-      <span className="text-xs font-extrabold bg-amber-500 text-white px-2 py-0.5 rounded">랜덤 선택 미션 (7점)</span>
+      <span className="text-xs font-extrabold bg-amber-500 text-white px-2 py-0.5 rounded">개인별 랜덤 제작 (7점)</span>
       <h3 className="font-bold text-base mt-1 mb-2">{isHist ? '히스토그램 막대 높이 맞추기' : '도수분포다각형 꼭짓점 찍기'}</h3>
       <ChartSvg rows={isHist ? freqTable.map((r, i) => ({ ...r, count: bars[i] ?? 0 })) : freqTable} customPolyValues={isHist ? null : poly} maxOverride={Math.max(...freqTable.map((r) => r.count), 4)} unit={survey.unit} showHist={isHist} showPoly={!isHist} />
       <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 my-3">
@@ -1058,9 +1155,17 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
 function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, currentPhase, classSettings }) {
   const classes = ['1반', '2반', '3반', '4반', '5반', '6반'];
   const [moveTargets, setMoveTargets] = useState({});
+  const [unitEdits, setUnitEdits] = useState({});
 
   const handleSetPhase = (phase) => setDoc(doc(db, 'classSettings', teacherClass), { phase }, { merge: true });
   const handleRubric = (s, val) => updateDoc(doc(db, 'surveys', s.id), { rubricAnalysis: Number(val) });
+
+  const handleUpdateUnit = async (s) => {
+    const nextUnit = (unitEdits[s.id] ?? s.unit).trim().replace(/[()0-9]/g, '');
+    if (!nextUnit) return alert('순수 단위를 입력하세요 (예: 분)');
+    await updateDoc(doc(db, 'surveys', s.id), { unit: nextUnit });
+    alert(`[${s.groupName}] 단위가 (${nextUnit})로 수정되었습니다.`);
+  };
 
   const handleKick = async (s, stu) => {
     if (!window.confirm(`[${stu.studentName}] 학생을 [${s.groupName}]에서 제외할까요?`)) return;
@@ -1111,11 +1216,11 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
   const scoreRows = useMemo(() => {
     const rows = [];
     surveys.forEach((s) => {
-      const st = s.missionStatus || {};
       const rk = s.randomGraphMission || 'hist';
-      const missionTotal = (st.stem ? 6 : 0) + (st.table ? 7 : 0) + (st[rk] ? 7 : 0);
       const analysisScore = Number(s.rubricAnalysis ?? 20);
       (s.memberList || []).forEach((m) => {
+        const st = getStudentMission(s, m.studentId);
+        const missionTotal = (st.stem ? 6 : 0) + (st.table ? 7 : 0) + (st[rk] ? 7 : 0);
         const sub = (s.individualSubmissions || []).find((item) => item.studentId === m.studentId);
         const quizScore = sub ? Number(sub.quizScore) : 0;
         const totalAns = surveys.filter((item) => (item.entries || []).some((e) => e.studentId === m.studentId)).length;
@@ -1151,7 +1256,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         <div className="flex flex-wrap justify-between items-center gap-3">
           <div>
             <h2 className="text-lg font-bold">교사 관리자 및 성적 산출 ({teacherClass})</h2>
-            <p className="text-xs text-slate-600">배점: 직접제작(20) + 자료해석(20) + 개인퀴즈(40) + 설문참여(20) = 100점</p>
+            <p className="text-xs text-slate-600">배점: 개인직접제작(20) + 자료해석(20) + 개인퀴즈(40) + 설문참여(20) = 100점</p>
           </div>
           <button onClick={downloadCsv} className="bg-emerald-600 text-white font-bold px-4 py-2 rounded-xl text-sm flex items-center gap-1"><Download className="w-4 h-4" /> 엑셀(CSV) 다운로드</button>
         </div>
@@ -1198,15 +1303,28 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
       </div>
 
       <div className="bg-white rounded-2xl border p-5">
-        <h3 className="font-bold text-base mb-3">2. 모둠별 자료해석 루브릭 채점 (20점)</h3>
+        <h3 className="font-bold text-base mb-3">2. 모둠별 단위 수정 및 자료해석 루브릭 채점 (20점)</h3>
         <div className="space-y-2.5">
           {surveys.map((s) => (
-            <div key={s.id} className="border rounded-xl p-3.5 flex flex-col sm:flex-row justify-between gap-3">
+            <div key={s.id} className="border rounded-xl p-3.5 flex flex-col lg:flex-row justify-between gap-3">
               <div>
-                <span className="font-bold text-indigo-700 text-sm">{s.groupName}</span> <span className="text-xs text-slate-500">({s.topic})</span>
-                <p className="text-xs text-slate-600 bg-slate-50 p-2 rounded mt-1">{s.interpretation || '미작성'}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-indigo-700 text-sm">{s.groupName}</span>
+                  <span className="text-xs text-slate-600">({s.topic})</span>
+                  <div className="flex items-center gap-1 text-xs">
+                    <span className="text-slate-400">단위:</span>
+                    <input
+                      type="text"
+                      value={unitEdits[s.id] ?? s.unit}
+                      onChange={(e) => setUnitEdits({ ...unitEdits, [s.id]: e.target.value })}
+                      className="w-16 border rounded px-1.5 py-0.5 text-center font-bold"
+                    />
+                    <button onClick={() => handleUpdateUnit(s)} className="bg-slate-200 hover:bg-slate-300 px-2 py-0.5 rounded font-bold">수정</button>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-600 bg-slate-50 p-2 rounded mt-1.5">{s.interpretation || '미작성'}</p>
               </div>
-              <select value={s.rubricAnalysis ?? 20} onChange={(e) => handleRubric(s, e.target.value)} className="border rounded-lg px-3 py-1.5 text-xs font-bold h-fit">
+              <select value={s.rubricAnalysis ?? 20} onChange={(e) => handleRubric(s, e.target.value)} className="border rounded-lg px-3 py-1.5 text-xs font-bold h-fit shrink-0">
                 <option value={20}>상 (20점)</option><option value={16}>중 (16점)</option><option value={12}>하 (12점)</option><option value={0}>미작성 (0점)</option>
               </select>
             </div>
