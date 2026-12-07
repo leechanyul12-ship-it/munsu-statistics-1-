@@ -131,6 +131,7 @@ export default function App() {
     try { return sessionStorage.getItem('munsu_stats_selected_id') || null; } catch { return null; }
   });
   const [isCreating, setIsCreating] = useState(false);
+  const [creatingSubmit, setCreatingSubmit] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [isTeacherMode, setIsTeacherMode] = useState(false);
   const [teacherClass, setTeacherClass] = useState('1반');
@@ -243,41 +244,68 @@ export default function App() {
     return { totalAnswered, openLeft };
   }, [classSurveys, currentUser, currentPhase]);
 
+  // 모둠 생성 (오류 처리, 중복 클릭 방지, 중복 모둠명 차단)
   const handleCreateSurvey = async (e) => {
     e.preventDefault();
-    if (!currentUser || myGroup) return;
+    if (creatingSubmit) return;
+    if (!currentUser) return alert('로그인 정보가 없습니다. 다시 로그인해 주세요.');
+    if (myGroup) return alert(`이미 [${myGroup.groupName}]에 소속되어 있어 새 모둠을 만들 수 없습니다.`);
     if (classSurveys.length >= MAX_GROUPS_PER_CLASS) {
       return alert(`우리 반은 최대 ${MAX_GROUPS_PER_CLASS}개 모둠까지만 개설할 수 있습니다.`);
     }
+
+    const cleanGroupName = groupName.trim();
+    const cleanTopic = topic.trim();
+    const cleanPin = roomPin.trim();
     const cleanUnit = unit.trim().replace(/[()]/g, '');
+
+    if (!cleanGroupName || !cleanTopic || !cleanPin) {
+      return alert('모둠 이름, 비밀번호, 조사 주제를 모두 입력해 주세요.');
+    }
     if (!cleanUnit || /\d/.test(cleanUnit)) {
       return alert('단위 칸에는 숫자를 빼고 순수 단위만 입력해 주세요! (예: 10분 X → 분 O)');
     }
-    const randomGraphMission = Math.random() < 0.5 ? 'hist' : 'poly';
-    const docRef = await addDoc(collection(db, 'surveys'), {
-      className: currentUser.className,
-      groupName: groupName.trim(),
-      leaderId: currentUser.studentId,
-      memberList: [{ studentId: currentUser.studentId, studentName: currentUser.studentName, role: '모둠장' }],
-      topic: topic.trim(),
-      unit: cleanUnit,
-      pin: roomPin.trim(),
-      isLocked: false,
-      entries: [],
-      classStart: 0,
-      classWidth: 10,
-      randomGraphMission,
-      memberMissions: {},
-      memberInterpretations: {},
-      memberRubrics: {},
-      memberSubmissions: {},
-      likes: 0,
-      comments: [],
-      createdAt: serverTimestamp()
-    });
-    setGroupName(''); setTopic(''); setUnit(''); setRoomPin('');
-    setIsCreating(false);
-    updateSelectedId(docRef.id);
+    if (classSurveys.some((s) => s.groupName.trim() === cleanGroupName)) {
+      return alert(`우리 반에 이미 [${cleanGroupName}]이 존재합니다. 다른 모둠 이름을 입력해 주세요.`);
+    }
+
+    setCreatingSubmit(true);
+    try {
+      const randomGraphMission = Math.random() < 0.5 ? 'hist' : 'poly';
+      const docRef = await addDoc(collection(db, 'surveys'), {
+        className: currentUser.className,
+        groupName: cleanGroupName,
+        leaderId: currentUser.studentId,
+        memberList: [{ studentId: currentUser.studentId, studentName: currentUser.studentName, role: '모둠장' }],
+        topic: cleanTopic,
+        unit: cleanUnit,
+        pin: cleanPin,
+        isLocked: false,
+        entries: [],
+        classStart: 0,
+        classWidth: 10,
+        randomGraphMission,
+        memberMissions: {},
+        memberInterpretations: {},
+        memberRubrics: {},
+        memberSubmissions: {},
+        likes: 0,
+        comments: [],
+        createdAt: serverTimestamp()
+      });
+
+      setGroupName('');
+      setTopic('');
+      setUnit('');
+      setRoomPin('');
+      setIsCreating(false);
+      updateSelectedId(docRef.id);
+    } catch (error) {
+      console.error('모둠 생성 오류:', error);
+      alert(`모둠 생성 중 오류가 발생했습니다: ${error.message}\n(Firebase Firestore 규칙 또는 인터넷 연결을 확인해 주세요.)`);
+    } finally {
+      setCreatingSubmit(false);
+    }
   };
 
   const handleJoinGroup = async (survey, e) => {
@@ -417,7 +445,7 @@ export default function App() {
             <h2 className="text-xl font-bold mb-2">[{currentUser.className}] 새 모둠 개설 ({classSurveys.length + 1}/{MAX_GROUPS_PER_CLASS}모둠)</h2>
             {classSurveys.length > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 text-xs text-amber-900">
-                <p className="font-bold mb-1">⚠️ 이미 등록된 우리 반 주제 (중복 회피):</p>
+                <p className="font-bold mb-1">⚠️ 이미 등록된 우리 반 모둠·주제 (중복 회피):</p>
                 {classSurveys.map((s) => <div key={s.id}>• {s.groupName}: {s.topic}</div>)}
               </div>
             )}
@@ -462,7 +490,13 @@ export default function App() {
                 />
                 <p className="text-[11px] text-rose-600 mt-1">※ '10분'처럼 숫자를 쓰지 말고 '분'만 입력하세요!</p>
               </div>
-              <button type="submit" className="w-full bg-indigo-600 text-white font-bold py-3 rounded-xl text-sm">모둠 방 생성하기</button>
+              <button
+                type="submit"
+                disabled={creatingSubmit}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white font-bold py-3 rounded-xl text-sm transition"
+              >
+                {creatingSubmit ? '모둠 방 생성 중...' : '모둠 방 생성하기'}
+              </button>
             </form>
           </div>
         )}
@@ -1316,13 +1350,6 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
   );
 }
 
-/* =========================================================
-   교사 관리자 대시보드
-   1. 미소속 학생 직접 모둠 배정 / 이동 / 강퇴 / 초기화
-   2. 모둠별 단위 수정
-   3. 개인별 자료 해석 결과서 확인 및 루브릭 채점
-   4. 미소속(튕김) 학생 포함 전원 성적표 + 전체 수행 과정 상세 조회
-   ========================================================= */
 function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, currentPhase, classSettings }) {
   const classes = ['1반', '2반', '3반', '4반', '5반', '6반'];
   const [moveTargets, setMoveTargets] = useState({});
@@ -1359,7 +1386,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     });
   };
 
-  // 미소속 학생 직접 배정 + 기존 소속 학생 모둠 이동 모두 처리
   const handleAssignOrMove = async (fromS, stu) => {
     const destId = moveTargets[stu.studentId];
     const destS = surveys.find((s) => s.id === destId);
@@ -1391,7 +1417,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     }
   };
 
-  // 반 내 모든 흔적(모둠원 명단, 설문 응답, 개인 미션, 개인 해석, 개인평가 제출)에서 학생 전원 수집
   const allStudents = useMemo(() => {
     const map = new Map();
     const ensure = (id, name = '') => {
@@ -1429,7 +1454,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     return Array.from(map.values()).sort((a, b) => a.studentId.localeCompare(b.studentId));
   }, [surveys]);
 
-  // 소속 모둠이 있는 학생 + 중간에 튕긴 미소속 학생까지 모두 포함하여 성적 및 전체 과정 데이터 생성
   const scoreRows = useMemo(() => {
     return allStudents.map((stu) => {
       const targetS = stu.group || stu.activitySurvey;
@@ -1442,7 +1466,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
       const sub = targetS ? getStudentSubmission(targetS, stu.studentId) : null;
       const quizScore = sub ? Number(sub.quizScore) : 0;
 
-      // 학생이 참여한 설문 목록(모둠명 + 입력값) 추적
       const participatedList = [];
       surveys.forEach((item) => {
         const found = (item.entries || []).find((e) => e.studentId === stu.studentId);
@@ -1520,7 +1543,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
-      {/* 1. 학생 배정 · 모둠 이동 · 계정 초기화 (미소속 학생 직접 모둠 배정 지원) */}
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-1">1. 학생 모둠 직접 배정 · 이동 · 계정 초기화 ({allStudents.length}명)</h3>
         <p className="text-xs text-slate-500 mb-3">중간에 튕겨서 <strong>미소속</strong>이 된 학생도 드롭다운에서 모둠을 선택해 <strong>[모둠 배정]</strong>을 누르면 즉시 해당 모둠원으로 복구됩니다.</p>
@@ -1568,7 +1590,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
-      {/* 2. 모둠별 단위 수정 */}
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-3">2. 모둠별 단위 수정</h3>
         <div className="flex flex-wrap gap-3">
@@ -1588,7 +1609,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
-      {/* 3. 개인별 자료 해석 결과서 확인 및 루브릭 채점 */}
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-3">3. 개인별 자료 해석 결과서 확인 및 루브릭 채점 (20점)</h3>
         <div className="space-y-2.5">
@@ -1620,7 +1640,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
-      {/* 4. 개인별 최종 성적표 및 전체 활동 과정 상세 조회 (미소속/튕김 학생 포함 전원 표시) */}
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-1">4. 개인별 최종 성적표 및 전체 활동 과정 상세 조회 ({scoreRows.length}명)</h3>
         <p className="text-xs text-slate-500 mb-3">중간에 튕긴 미소속 학생 기록까지 모두 포함됩니다. <strong>[전체 과정 보기]</strong>를 누르면 줄기와 잎~개인평가까지 전 과정을 확인할 수 있습니다.</p>
@@ -1684,7 +1703,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                       </td>
                     </tr>
 
-                    {/* 학생 전체 활동 과정 아코디언 패널 (1단계 설문참여 ~ 5단계 개인평가까지 전부 출력) */}
                     {isInspecting && (
                       <tr className="bg-indigo-50/40">
                         <td colSpan={11} className="p-4 text-left">
@@ -1701,7 +1719,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                               <button onClick={() => setInspectStudentId(null)} className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded">닫기 ✕</button>
                             </div>
 
-                            {/* 과정 1: 타 모둠 설문 참여 기록 */}
                             <div className="bg-slate-50 border rounded-xl p-3.5 text-xs">
                               <p className="font-extrabold text-slate-800 mb-1.5">
                                 ① 설문 참여 이력 ({r.totalAns}회 참여 · {r.partScore}/20점)
@@ -1719,7 +1736,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                               )}
                             </div>
 
-                            {/* 과정 2: 통계 표현 3종 직접 제작 미션 통과 여부 */}
                             <div className="bg-slate-50 border rounded-xl p-3.5 text-xs">
                               <p className="font-extrabold text-slate-800 mb-1.5">
                                 ② 통계 표현 3종 직접 제작 ({r.missionTotal}/20점)
@@ -1737,7 +1753,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                               </div>
                             </div>
 
-                            {/* 과정 3: 개인 자료 해석 결과서 */}
                             <div className="bg-slate-50 border rounded-xl p-3.5 text-xs">
                               <p className="font-extrabold text-slate-800 mb-1.5">
                                 ③ 개인 자료 해석 결과서 (루브릭 {r.analysisScore}/20점)
@@ -1747,7 +1762,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                               </div>
                             </div>
 
-                            {/* 과정 4: 개인별 맞춤형 퀴즈 5문항 및 개인 소감 */}
                             <div className="bg-slate-50 border rounded-xl p-3.5 text-xs space-y-2.5">
                               <p className="font-extrabold text-slate-800">
                                 ④ 개인별 맞춤형 5문항 평가 ({r.submission ? `${r.submission.submittedAt} 제출 · ${r.quizScore}/40점` : '미제출 · 0/40점'})
