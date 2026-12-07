@@ -42,8 +42,13 @@ const GUIDE_TEMPLATES = [
   { label: '조사 결론 및 제언', text: '• 이번 통계 조사를 종합해 볼 때, 우리 반의 ~한 문제를 개선(또는 유지)하기 위해 ~할 필요가 있다.\n' }
 ];
 
+// 학번 공백·숫자 타입 불일치로 인한 미지정 판정 방지용 정규화 함수
+function normId(id) {
+  return String(id ?? '').trim();
+}
+
 function parseStudentId(rawId) {
-  const clean = rawId.trim();
+  const clean = normId(rawId);
   if (!/^\d{4}$/.test(clean)) return null;
   const stuNum = Number(clean.slice(2, 4));
   if (stuNum < 1 || stuNum > 35) return null;
@@ -59,44 +64,47 @@ function getCreatedTimeMs(createdAt) {
 }
 
 function getStudentMission(survey, studentId) {
-  if (!survey || !studentId) return { stem: false, table: false, hist: false, poly: false };
-  if (survey.memberMissions && survey.memberMissions[studentId]) {
-    return survey.memberMissions[studentId];
+  const sid = normId(studentId);
+  if (!survey || !sid) return { stem: false, table: false, hist: false, poly: false };
+  if (survey.memberMissions && survey.memberMissions[sid]) {
+    return survey.memberMissions[sid];
   }
   return survey.missionStatus || { stem: false, table: false, hist: false, poly: false };
 }
 
 function getStudentInterpretation(survey, studentId) {
-  if (!survey || !studentId) return '';
-  if (survey.memberInterpretations && survey.memberInterpretations[studentId] !== undefined) {
-    return survey.memberInterpretations[studentId];
+  const sid = normId(studentId);
+  if (!survey || !sid) return '';
+  if (survey.memberInterpretations && survey.memberInterpretations[sid] !== undefined) {
+    return survey.memberInterpretations[sid];
   }
   return survey.interpretation || '';
 }
 
 function getStudentRubric(survey, studentId) {
-  if (!survey || !studentId) return 20;
-  if (survey.memberRubrics && survey.memberRubrics[studentId] !== undefined) {
-    return Number(survey.memberRubrics[studentId]);
+  const sid = normId(studentId);
+  if (!survey || !sid) return 20;
+  if (survey.memberRubrics && survey.memberRubrics[sid] !== undefined) {
+    return Number(survey.memberRubrics[sid]);
   }
   return Number(survey.rubricAnalysis ?? 20);
 }
 
-// 독립 컬렉션(submissions) 최우선 조회 + 기존 모둠 문서 내 제출 기록(memberSubmissions / individualSubmissions) 하위 호환
 function getStudentSubmission(survey, studentId, submissionsMap = {}, className = '') {
-  if (!studentId) return null;
+  const sid = normId(studentId);
+  if (!sid) return null;
   const cls = className || survey?.className || '';
-  if (cls && submissionsMap[`${cls}_${studentId}`]) {
-    return submissionsMap[`${cls}_${studentId}`];
+  if (cls && submissionsMap[`${cls}_${sid}`]) {
+    return submissionsMap[`${cls}_${sid}`];
   }
-  if (submissionsMap[studentId]) {
-    return submissionsMap[studentId];
+  if (submissionsMap[sid]) {
+    return submissionsMap[sid];
   }
   if (!survey) return null;
-  if (survey.memberSubmissions && survey.memberSubmissions[studentId]) {
-    return survey.memberSubmissions[studentId];
+  if (survey.memberSubmissions && survey.memberSubmissions[sid]) {
+    return survey.memberSubmissions[sid];
   }
-  return (survey.individualSubmissions || []).find((item) => item.studentId === studentId) || null;
+  return (survey.individualSubmissions || []).find((item) => normId(item.studentId) === sid) || null;
 }
 
 function computeStats(values) {
@@ -136,7 +144,15 @@ function buildFreqTable(survey) {
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(() => {
-    try { return JSON.parse(sessionStorage.getItem('munsu_stats_user')); } catch { return null; }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('munsu_stats_user'));
+      if (!saved) return null;
+      return {
+        ...saved,
+        studentId: normId(saved.studentId),
+        studentName: String(saved.studentName || '').trim()
+      };
+    } catch { return null; }
   });
   const [loginId, setLoginId] = useState('');
   const [loginName, setLoginName] = useState('');
@@ -186,14 +202,14 @@ export default function App() {
       setClassSettings(map);
     });
 
-    // 학생 개인평가 전용 독립 컬렉션 구독 (동시 제출 유실 0% 보장)
     const unsub3 = onSnapshot(collection(db, 'submissions'), (snap) => {
       const map = {};
       snap.docs.forEach((d) => {
         const data = d.data();
-        map[d.id] = { id: d.id, ...data };
-        if (data.className && data.studentId) {
-          map[`${data.className}_${data.studentId}`] = { id: d.id, ...data };
+        const sid = normId(data.studentId);
+        map[d.id] = { id: d.id, ...data, studentId: sid };
+        if (data.className && sid) {
+          map[`${data.className}_${sid}`] = { id: d.id, ...data, studentId: sid };
         }
       });
       setSubmissionsMap(map);
@@ -210,8 +226,8 @@ export default function App() {
 
   useEffect(() => {
     if (!currentUser) return;
-    const resets = classSettings[currentUser.className]?.resetStudents || [];
-    if (resets.includes(currentUser.studentId)) {
+    const resets = (classSettings[currentUser.className]?.resetStudents || []).map(normId);
+    if (resets.includes(normId(currentUser.studentId))) {
       alert('선생님에 의해 계정이 초기화되었습니다. 올바른 학번과 이름으로 다시 로그인해 주세요.');
       setCurrentUser(null);
       updateSelectedId(null);
@@ -231,12 +247,12 @@ export default function App() {
     const clsSurveys = surveys.filter((s) => s.className === parsed.className);
     const known = new Map();
     clsSurveys.forEach((s) => {
-      (s.memberList || []).forEach((m) => known.set(m.studentId, m.studentName));
-      (s.entries || []).forEach((ent) => known.set(ent.studentId, ent.studentName));
+      (s.memberList || []).forEach((m) => known.set(normId(m.studentId), String(m.studentName || '').trim()));
+      (s.entries || []).forEach((ent) => known.set(normId(ent.studentId), String(ent.studentName || '').trim()));
     });
     Object.values(submissionsMap).forEach((sub) => {
       if (sub.className === parsed.className && sub.studentId && sub.studentName) {
-        known.set(sub.studentId, sub.studentName);
+        known.set(normId(sub.studentId), String(sub.studentName || '').trim());
       }
     });
 
@@ -248,9 +264,9 @@ export default function App() {
     }
 
     const resets = classSettings[parsed.className]?.resetStudents || [];
-    if (resets.includes(parsed.studentId)) {
+    if (resets.map(normId).includes(parsed.studentId)) {
       await setDoc(doc(db, 'classSettings', parsed.className), {
-        resetStudents: resets.filter((id) => id !== parsed.studentId)
+        resetStudents: resets.filter((id) => normId(id) !== parsed.studentId)
       }, { merge: true });
     }
 
@@ -267,22 +283,26 @@ export default function App() {
     sessionStorage.removeItem('munsu_stats_user');
   };
 
-  const activeClass = isTeacherMode ? teacherClass : currentUser?.className || '1반';
-  const classSurveys = useMemo(() => surveys.filter((s) => (s.className || '1반') === activeClass), [surveys, activeClass]);
+  // 전체 모둠에서 정규화된 학번으로 소속 모둠을 정확히 조회 (반 불일치·새로고침 풀림 원천 방지)
   const myGroup = useMemo(() => {
     if (!currentUser) return null;
-    return classSurveys.find((s) => (s.memberList || []).some((m) => m.studentId === currentUser.studentId)) || null;
-  }, [classSurveys, currentUser]);
+    const mySid = normId(currentUser.studentId);
+    return surveys.find((s) => (s.memberList || []).some((m) => normId(m.studentId) === mySid)) || null;
+  }, [surveys, currentUser]);
+
+  const activeClass = isTeacherMode ? teacherClass : (myGroup?.className || currentUser?.className || '1반');
+  const classSurveys = useMemo(() => surveys.filter((s) => (s.className || '1반') === activeClass), [surveys, activeClass]);
 
   const currentPhase = classSettings[activeClass]?.phase || 1;
   const currentSurvey = useMemo(() => surveys.find((s) => s.id === selectedId) || null, [surveys, selectedId]);
 
   const myPartStats = useMemo(() => {
     if (!currentUser) return { totalAnswered: 0, openLeft: 0 };
-    const totalAnswered = classSurveys.filter((s) => (s.entries || []).some((e) => e.studentId === currentUser.studentId)).length;
+    const mySid = normId(currentUser.studentId);
+    const totalAnswered = classSurveys.filter((s) => (s.entries || []).some((e) => normId(e.studentId) === mySid)).length;
     const openLeft = classSurveys.filter((s) => {
       const ents = s.entries || [];
-      const already = ents.some((e) => e.studentId === currentUser.studentId);
+      const already = ents.some((e) => normId(e.studentId) === mySid);
       const closed = s.isLocked || ents.length >= MAX_SURVEY_RESPONSES || currentPhase === 2;
       return !already && !closed;
     }).length;
@@ -321,8 +341,8 @@ export default function App() {
       const newDocPayload = {
         className: currentUser.className,
         groupName: cleanGroupName,
-        leaderId: currentUser.studentId,
-        memberList: [{ studentId: currentUser.studentId, studentName: currentUser.studentName, role: '모둠장' }],
+        leaderId: normId(currentUser.studentId),
+        memberList: [{ studentId: normId(currentUser.studentId), studentName: currentUser.studentName.trim(), role: '모둠장' }],
         topic: cleanTopic,
         unit: cleanUnit,
         pin: cleanPin,
@@ -366,16 +386,18 @@ export default function App() {
   const handleJoinGroup = async (survey, e) => {
     e.stopPropagation();
     if (!currentUser || myGroup) return;
+    const mySid = normId(currentUser.studentId);
     const members = survey.memberList || [];
-    if (members.some((m) => m.studentId === currentUser.studentId)) {
+    if (members.some((m) => normId(m.studentId) === mySid)) {
       updateSelectedId(survey.id);
       return;
     }
     if (members.length >= MAX_GROUP_MEMBERS) return alert(`모둠 정원(${MAX_GROUP_MEMBERS}명)이 가득 찼습니다.`);
     const pin = window.prompt(`[${survey.groupName}] 합류 비밀번호를 입력하세요.`);
     if (pin !== survey.pin && pin !== TEACHER_PIN) return pin !== null && alert('비밀번호 불일치');
+    const cleanedMembers = members.filter((m) => normId(m.studentId) !== mySid);
     await updateDoc(doc(db, 'surveys', survey.id), {
-      memberList: arrayUnion({ studentId: currentUser.studentId, studentName: currentUser.studentName, role: '모둠원' })
+      memberList: [...cleanedMembers, { studentId: mySid, studentName: currentUser.studentName.trim(), role: '모둠원' }]
     });
     updateSelectedId(survey.id);
   };
@@ -567,7 +589,7 @@ export default function App() {
         {!isTeacherMode && !isCreating && !currentSurvey && currentUser && (
           <div>
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-xl font-bold">{currentUser.className} 모둠 목록 ({classSurveys.length}/{MAX_GROUPS_PER_CLASS}모둠)</h2>
+              <h2 className="text-xl font-bold">{activeClass} 모둠 목록 ({classSurveys.length}/{MAX_GROUPS_PER_CLASS}모둠)</h2>
               <span className="text-xs text-slate-500">모둠당 최대 {MAX_SURVEY_RESPONSES}명 컷 · 인당 최대 {MAX_USER_PARTICIPATIONS}회 참여</span>
             </div>
             {classSurveys.length === 0 ? (
@@ -581,8 +603,9 @@ export default function App() {
                 {classSurveys.map((s) => {
                   const entries = s.entries || [];
                   const members = s.memberList || [];
-                  const isMyGroup = members.some((m) => m.studentId === currentUser.studentId);
-                  const iAnswered = entries.some((ent) => ent.studentId === currentUser.studentId);
+                  const mySid = normId(currentUser.studentId);
+                  const isMyGroup = members.some((m) => normId(m.studentId) === mySid);
+                  const iAnswered = entries.some((ent) => normId(ent.studentId) === mySid);
                   const isFull = entries.length >= MAX_SURVEY_RESPONSES;
                   return (
                     <div key={s.id} onClick={() => updateSelectedId(s.id)} className={`bg-white rounded-2xl border p-5 hover:shadow-md transition cursor-pointer flex flex-col justify-between ${isMyGroup ? 'border-indigo-500 ring-2 ring-indigo-100' : 'border-slate-200'}`}>
@@ -597,7 +620,7 @@ export default function App() {
                           <button onClick={(e) => handleDeleteSurvey(s, e)} className="text-slate-400 hover:text-rose-500 p-1"><Trash2 className="w-4 h-4" /></button>
                         </div>
                         <h3 className="font-bold text-lg text-slate-800 mb-1">{s.topic}</h3>
-                        <p className="text-xs text-slate-500 mb-3">모둠원: {members.map((m) => `${m.studentId} ${m.studentName}`).join(', ')}</p>
+                        <p className="text-xs text-slate-500 mb-3">모둠원: {members.map((m) => `${normId(m.studentId)} ${m.studentName}`).join(', ')}</p>
                       </div>
                       <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                         <div className="flex items-center gap-3 text-slate-600">
@@ -702,7 +725,8 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
   const [savedNotice, setSavedNotice] = useState(false);
   const [commentInput, setCommentInput] = useState('');
 
-  const mySavedText = getStudentInterpretation(survey, currentUser.studentId);
+  const mySid = normId(currentUser.studentId);
+  const mySavedText = getStudentInterpretation(survey, mySid);
 
   useEffect(() => {
     setClassStart(survey.classStart ?? 0);
@@ -711,16 +735,16 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
 
   useEffect(() => {
     setMyInterpretation(mySavedText);
-  }, [survey.id, currentUser.studentId, mySavedText]);
+  }, [survey.id, mySid, mySavedText]);
 
   const entries = survey.entries || [];
   const members = survey.memberList || [];
   const values = useMemo(() => entries.map((e) => Number(e.value)), [entries]);
-  const isMember = members.some((m) => m.studentId === currentUser.studentId);
-  const isLeader = survey.leaderId === currentUser.studentId;
+  const isMember = members.some((m) => normId(m.studentId) === mySid);
+  const isLeader = normId(survey.leaderId) === mySid;
   const isSurveyClosed = survey.isLocked || entries.length >= MAX_SURVEY_RESPONSES || currentPhase === 2;
   const randomGraphMission = survey.randomGraphMission || 'hist';
-  const myMission = getStudentMission(survey, currentUser.studentId);
+  const myMission = getStudentMission(survey, mySid);
 
   const handleToggleLock = async () => {
     if (currentPhase === 2) return alert('2차시 단계에서는 투표를 다시 열 수 없습니다.');
@@ -736,11 +760,12 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
 
   const handleKickMember = async (target) => {
     if (!isLeader) return alert('모둠장만 모둠원을 제외할 수 있습니다.');
-    if (target.studentId === survey.leaderId) return alert('모둠장은 강퇴할 수 없습니다.');
+    const targetSid = normId(target.studentId);
+    if (targetSid === normId(survey.leaderId)) return alert('모둠장은 강퇴할 수 없습니다.');
     const pin = window.prompt(`[${target.studentName}] 강퇴 비밀번호를 입력하세요.`);
     if (pin !== survey.pin && pin !== TEACHER_PIN) return pin !== null && alert('비밀번호 불일치');
     await updateDoc(doc(db, 'surveys', survey.id), {
-      memberList: members.filter((m) => m.studentId !== target.studentId)
+      memberList: members.filter((m) => normId(m.studentId) !== targetSid)
     });
   };
 
@@ -750,9 +775,9 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
     if (myTotalAnswered >= MAX_USER_PARTICIPATIONS) return alert(`인당 최대 ${MAX_USER_PARTICIPATIONS}회까지만 참여 가능합니다.`);
     const num = Number(singleVal);
     if (singleVal.trim() === '' || isNaN(num)) return;
-    if (entries.some((item) => item.studentId === currentUser.studentId)) return alert('이미 응답했습니다.');
+    if (entries.some((item) => normId(item.studentId) === mySid)) return alert('이미 응답했습니다.');
     await updateDoc(doc(db, 'surveys', survey.id), {
-      entries: arrayUnion({ studentId: currentUser.studentId, studentName: currentUser.studentName, value: num })
+      entries: arrayUnion({ studentId: mySid, studentName: currentUser.studentName.trim(), value: num })
     });
     setSingleVal('');
   };
@@ -773,7 +798,7 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
 
   const handleSaveMyInterpretation = async () => {
     await updateDoc(doc(db, 'surveys', survey.id), {
-      [`memberInterpretations.${currentUser.studentId}`]: myInterpretation
+      [`memberInterpretations.${mySid}`]: myInterpretation
     });
     setSavedNotice(true); setTimeout(() => setSavedNotice(false), 2000);
   };
@@ -781,7 +806,7 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
   const handleCompleteMyMission = async (key) => {
     const updated = { ...myMission, [key]: true };
     await updateDoc(doc(db, 'surveys', survey.id), {
-      [`memberMissions.${currentUser.studentId}`]: updated
+      [`memberMissions.${mySid}`]: updated
     });
   };
 
@@ -804,7 +829,7 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
     return sortAsc ? idxed.sort((a, b) => Number(a.value) - Number(b.value)) : idxed;
   }, [entries, sortAsc]);
 
-  const iAlreadyVoted = entries.some((item) => item.studentId === currentUser.studentId);
+  const iAlreadyVoted = entries.some((item) => normId(item.studentId) === mySid);
 
   return (
     <div>
@@ -834,9 +859,9 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-slate-500">모둠원:</span>
               {members.map((m) => (
-                <span key={m.studentId} className="inline-flex items-center gap-1 bg-slate-100 px-2.5 py-1 rounded-lg">
-                  {m.studentId} {m.studentName}
-                  {isLeader && m.studentId !== survey.leaderId && (
+                <span key={normId(m.studentId)} className="inline-flex items-center gap-1 bg-slate-100 px-2.5 py-1 rounded-lg">
+                  {normId(m.studentId)} {m.studentName}
+                  {isLeader && normId(m.studentId) !== normId(survey.leaderId) && (
                     <button onClick={() => handleKickMember(m)} title="모둠장 전용 강퇴" className="text-rose-500 ml-0.5"><UserMinus className="w-3.5 h-3.5" /></button>
                   )}
                 </span>
@@ -900,8 +925,8 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
             </div>
             <div className="flex flex-wrap gap-2 mb-5">
               {displayedEntries.map((item) => (
-                <button key={`${item.idx}-${item.studentId}`} onClick={() => handleRemoveEntry(item.idx)} className="bg-slate-100 hover:bg-rose-50 border px-3 py-1.5 rounded-xl text-left">
-                  <span className="block text-[10px] text-slate-400">{item.studentId} {item.studentName}</span>
+                <button key={`${item.idx}-${normId(item.studentId)}`} onClick={() => handleRemoveEntry(item.idx)} className="bg-slate-100 hover:bg-rose-50 border px-3 py-1.5 rounded-xl text-left">
+                  <span className="block text-[10px] text-slate-400">{normId(item.studentId)} {item.studentName}</span>
                   <span className="font-bold text-sm">{item.value}{survey.unit}</span>
                 </button>
               ))}
@@ -971,7 +996,7 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <h3 className="font-bold text-lg flex items-center gap-1.5">
                   <Sparkles className="w-5 h-5 text-indigo-600" />
-                  [{currentUser.studentId} {currentUser.studentName}] 개인 자료 해석 작성하기
+                  [{mySid} {currentUser.studentName}] 개인 자료 해석 작성하기
                 </h3>
                 <span className="text-xs font-bold bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded">
                   🔒 내 학번 전용 저장 (친구 화면에 덮어쓰이지 않음)
@@ -1005,13 +1030,13 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
               <div className="text-right text-sm">
                 {isMember ? (
                   <>
-                    <p className="font-extrabold text-indigo-700 text-base">{currentUser.studentId} {currentUser.studentName}</p>
+                    <p className="font-extrabold text-indigo-700 text-base">{mySid} {currentUser.studentName}</p>
                     <p className="text-xs text-slate-500">소속: {survey.groupName}</p>
                   </>
                 ) : (
                   <>
                     <p className="font-bold">{survey.groupName}</p>
-                    <p className="text-xs text-slate-600">{members.map((m) => `${m.studentId} ${m.studentName}`).join(', ')}</p>
+                    <p className="text-xs text-slate-600">{members.map((m) => `${normId(m.studentId)} ${m.studentName}`).join(', ')}</p>
                   </>
                 )}
               </div>
@@ -1056,10 +1081,11 @@ function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, cu
                 <h4 className="font-bold text-sm mb-2">3. 모둠원별 자료 해석 결과서 모음</h4>
                 <div className="space-y-2.5">
                   {members.map((m) => {
-                    const txt = getStudentInterpretation(survey, m.studentId);
+                    const mSid = normId(m.studentId);
+                    const txt = getStudentInterpretation(survey, mSid);
                     return (
-                      <div key={m.studentId} className="border rounded-xl p-3.5 bg-slate-50 text-xs">
-                        <span className="font-bold text-indigo-700 block mb-1">{m.studentId} {m.studentName}</span>
+                      <div key={mSid} className="border rounded-xl p-3.5 bg-slate-50 text-xs">
+                        <span className="font-bold text-indigo-700 block mb-1">{mSid} {m.studentName}</span>
                         <p className="whitespace-pre-wrap text-slate-700">{txt || '미작성'}</p>
                       </div>
                     );
@@ -1245,18 +1271,17 @@ function GraphSection({ survey, freqTable, isMember, randomGraphMission, isHistC
   );
 }
 
-/* =========================================================
-   탭 5: 개인별 평가 (독립 컬렉션 submissions/{반}_{학번}에 직접 저장 -> 유실 0%)
-   ========================================================= */
 function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, currentPhase, stats, freqTable }) {
   const [insight, setInsight] = useState('');
   const [ans, setAns] = useState(['', '', '', '', '']);
   const [submitting, setSubmitting] = useState(false);
 
+  const mySid = normId(currentUser.studentId);
+  const myCls = survey.className || currentUser.className;
   const members = survey.memberList || [];
-  const mySubmission = getStudentSubmission(survey, currentUser.studentId, submissionsMap, currentUser.className);
+  const mySubmission = getStudentSubmission(survey, mySid, submissionsMap, myCls);
 
-  const seed = Number(currentUser.studentId) || 1;
+  const seed = Number(mySid) || 1;
   const others = useMemo(() => classSurveys.filter((s) => s.id !== survey.id && (s.entries || []).length >= 3), [classSurveys, survey.id]);
   const otherSurvey = others.length > 0 ? others[seed % others.length] : null;
   const otherTable = useMemo(() => (otherSurvey ? buildFreqTable(otherSurvey) : []), [otherSurvey]);
@@ -1330,11 +1355,11 @@ function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, curr
       });
 
       const payload = {
-        className: currentUser.className,
+        className: myCls,
         surveyId: survey.id,
         groupName: survey.groupName,
-        studentId: currentUser.studentId,
-        studentName: currentUser.studentName,
+        studentId: mySid,
+        studentName: currentUser.studentName.trim(),
         personalInsight: insight.trim(),
         quizScore,
         answers: ans.map((v) => v.trim()),
@@ -1343,14 +1368,12 @@ function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, curr
         createdAt: Date.now()
       };
 
-      // 1) 독립 전용 컬렉션(submissions/{반}_{학번})에 직접 저장 -> 타 학생과 동시 제출 충돌 0%
-      const docId = `${currentUser.className}_${currentUser.studentId}`;
+      const docId = `${myCls}_${mySid}`;
       await setDoc(doc(db, 'submissions', docId), payload);
 
-      // 2) 하위 호환을 위해 모둠 문서에도 병행 기록 (실패해도 독립 컬렉션에 이미 저장됨)
       try {
         await updateDoc(doc(db, 'surveys', survey.id), {
-          [`memberSubmissions.${currentUser.studentId}`]: payload
+          [`memberSubmissions.${mySid}`]: payload
         });
       } catch {}
 
@@ -1363,7 +1386,7 @@ function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, curr
     }
   };
 
-  const submittedCount = members.filter((m) => !!getStudentSubmission(survey, m.studentId, submissionsMap, currentUser.className)).length;
+  const submittedCount = members.filter((m) => !!getStudentSubmission(survey, normId(m.studentId), submissionsMap, myCls)).length;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1377,7 +1400,7 @@ function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, curr
           <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-6 text-center space-y-2">
             <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
             <h4 className="text-lg font-extrabold text-emerald-900">
-              {currentUser.studentId} {currentUser.studentName} 학생 제출 완료!
+              {mySid} {currentUser.studentName} 학생 제출 완료!
             </h4>
             <p className="text-xs text-emerald-800">
               제출 시각: <strong>{mySubmission.submittedAt}</strong> · 답안이 독립 서버에 안전하게 저장되었습니다.
@@ -1435,10 +1458,11 @@ function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, curr
         <h4 className="font-bold text-base mb-3">모둠원 제출 현황 ({submittedCount}/{members.length}명)</h4>
         <div className="space-y-2">
           {members.map((m) => {
-            const sub = getStudentSubmission(survey, m.studentId, submissionsMap, currentUser.className);
+            const mSid = normId(m.studentId);
+            const sub = getStudentSubmission(survey, mSid, submissionsMap, myCls);
             return (
-              <div key={m.studentId} className="border rounded-xl p-3 bg-slate-50 flex justify-between items-center text-xs">
-                <div><strong className="block">{m.studentId} {m.studentName}</strong><span className="text-slate-400">{sub ? `${sub.submittedAt} 제출 완료` : '미제출'}</span></div>
+              <div key={mSid} className="border rounded-xl p-3 bg-slate-50 flex justify-between items-center text-xs">
+                <div><strong className="block">{mSid} {m.studentName}</strong><span className="text-slate-400">{sub ? `${sub.submittedAt} 제출 완료` : '미제출'}</span></div>
                 <span className={`px-2 py-0.5 rounded-full font-bold ${sub ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>{sub ? '✓ 제출됨' : '대기'}</span>
               </div>
             );
@@ -1458,22 +1482,23 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
   const handleSetPhase = (phase) => setDoc(doc(db, 'classSettings', teacherClass), { phase }, { merge: true });
 
   const handleStudentRubric = (s, studentId, val) => {
+    const sid = normId(studentId);
     if (!s) return alert('먼저 학생을 모둠에 배정한 뒤 루브릭 점수를 입력하세요.');
     updateDoc(doc(db, 'surveys', s.id), {
-      [`memberRubrics.${studentId}`]: Number(val)
+      [`memberRubrics.${sid}`]: Number(val)
     });
   };
 
-  // 독립 컬렉션(submissions) 및 모둠 문서 양쪽에서 제출 기록 초기화
   const handleResetSubmission = async (s, studentId, studentName) => {
-    if (!window.confirm(`[${studentId} ${studentName}] 학생의 개인평가 제출 기록을 초기화하여 다시 풀 수 있게 할까요?`)) return;
+    const sid = normId(studentId);
+    if (!window.confirm(`[${sid} ${studentName}] 학생의 개인평가 제출 기록을 초기화하여 다시 풀 수 있게 할까요?`)) return;
     try {
-      await deleteDoc(doc(db, 'submissions', `${teacherClass}_${studentId}`));
+      await deleteDoc(doc(db, 'submissions', `${teacherClass}_${sid}`));
     } catch {}
     if (s) {
       await updateDoc(doc(db, 'surveys', s.id), {
-        [`memberSubmissions.${studentId}`]: deleteField(),
-        individualSubmissions: (s.individualSubmissions || []).filter((item) => item.studentId !== studentId)
+        [`memberSubmissions.${sid}`]: deleteField(),
+        individualSubmissions: (s.individualSubmissions || []).filter((item) => normId(item.studentId) !== sid)
       });
     }
   };
@@ -1486,47 +1511,60 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
   };
 
   const handleKick = async (s, stu) => {
+    const sid = normId(stu.studentId);
     if (!window.confirm(`[${stu.studentName}] 학생을 [${s.groupName}]에서 제외할까요?`)) return;
     await updateDoc(doc(db, 'surveys', s.id), {
-      memberList: (s.memberList || []).filter((m) => m.studentId !== stu.studentId)
+      memberList: (s.memberList || []).filter((m) => normId(m.studentId) !== sid)
     });
   };
 
+  // 배정 후 새로고침해도 풀리지 않도록 모든 모둠에서 중복 제거 후 깨끗하게 덮어쓰기
   const handleAssignOrMove = async (fromS, stu) => {
-    const destId = moveTargets[stu.studentId];
+    const sid = normId(stu.studentId);
+    const sname = String(stu.studentName || '').trim();
+    const destId = moveTargets[sid];
     const destS = surveys.find((s) => s.id === destId);
     if (!destS || (fromS && destS.id === fromS.id)) return alert('배정할 대상 모둠을 선택하세요.');
-    if ((destS.memberList || []).length >= MAX_GROUP_MEMBERS) return alert(`대상 모둠 정원(${MAX_GROUP_MEMBERS}명)이 가득 찼습니다.`);
 
-    if (fromS) {
-      await updateDoc(doc(db, 'surveys', fromS.id), {
-        memberList: (fromS.memberList || []).filter((m) => m.studentId !== stu.studentId)
-      });
+    const destMembers = (destS.memberList || []).filter((m) => normId(m.studentId) !== sid);
+    if (destMembers.length >= MAX_GROUP_MEMBERS) return alert(`대상 모둠 정원(${MAX_GROUP_MEMBERS}명)이 가득 찼습니다.`);
+
+    // 해당 반의 다른 모든 모둠에서 혹시 남아 있을 수 있는 동일 학번 제거
+    for (const s of surveys) {
+      if (s.id !== destS.id && (s.memberList || []).some((m) => normId(m.studentId) === sid)) {
+        await updateDoc(doc(db, 'surveys', s.id), {
+          memberList: (s.memberList || []).filter((m) => normId(m.studentId) !== sid)
+        });
+      }
     }
+
     await updateDoc(doc(db, 'surveys', destS.id), {
-      memberList: arrayUnion({ studentId: stu.studentId, studentName: stu.studentName, role: '모둠원' })
+      memberList: [...destMembers, { studentId: sid, studentName: sname, role: '모둠원' }]
     });
-    setMoveTargets({ ...moveTargets, [stu.studentId]: '' });
+    setMoveTargets({ ...moveTargets, [sid]: '' });
+    alert(`[${sid} ${sname}] 학생이 [${destS.groupName}]에 배정되었습니다.`);
   };
 
   const handleResetAccount = async (studentId, studentName) => {
-    if (!window.confirm(`[${studentId} ${studentName}] 계정을 초기화할까요? 학생 화면이 강제 로그아웃됩니다.`)) return;
+    const sid = normId(studentId);
+    if (!window.confirm(`[${sid} ${studentName}] 계정을 초기화할까요? 학생 화면이 강제 로그아웃됩니다.`)) return;
     for (const s of surveys) {
       await updateDoc(doc(db, 'surveys', s.id), {
-        memberList: (s.memberList || []).filter((m) => m.studentId !== studentId),
-        entries: (s.entries || []).filter((e) => e.studentId !== studentId)
+        memberList: (s.memberList || []).filter((m) => normId(m.studentId) !== sid),
+        entries: (s.entries || []).filter((e) => normId(e.studentId) !== sid)
       });
     }
     const prev = classSettings[teacherClass]?.resetStudents || [];
-    if (!prev.includes(studentId)) {
-      await setDoc(doc(db, 'classSettings', teacherClass), { resetStudents: [...prev, studentId] }, { merge: true });
+    if (!prev.map(normId).includes(sid)) {
+      await setDoc(doc(db, 'classSettings', teacherClass), { resetStudents: [...prev, sid] }, { merge: true });
     }
   };
 
-  // 반 내 모든 활동 흔적(모둠원 명단, 설문 응답, 미션, 해석, 독립 컬렉션 submissions)에서 학생 전원 수집
   const allStudents = useMemo(() => {
     const map = new Map();
-    const ensure = (id, name = '') => {
+    const ensure = (rawId, rawName = '') => {
+      const id = normId(rawId);
+      const name = String(rawName || '').trim();
       if (!id) return;
       if (!map.has(id)) map.set(id, { studentId: id, studentName: name || '이름미상', group: null, activitySurvey: null, role: '미소속' });
       else if (name && map.get(id).studentName === '이름미상') map.get(id).studentName = name;
@@ -1534,37 +1572,44 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
 
     surveys.forEach((s) => {
       (s.memberList || []).forEach((m) => {
-        ensure(m.studentId, m.studentName);
-        map.get(m.studentId).group = s;
-        map.get(m.studentId).activitySurvey = s;
-        map.get(m.studentId).role = m.role || '모둠원';
+        const sid = normId(m.studentId);
+        ensure(sid, m.studentName);
+        if (sid && map.has(sid)) {
+          map.get(sid).group = s;
+          map.get(sid).activitySurvey = s;
+          map.get(sid).role = m.role || '모둠원';
+        }
       });
       (s.entries || []).forEach((e) => ensure(e.studentId, e.studentName));
-      Object.keys(s.memberMissions || {}).forEach((id) => {
+      Object.keys(s.memberMissions || {}).forEach((rawId) => {
+        const id = normId(rawId);
         ensure(id);
-        if (!map.get(id).activitySurvey) map.get(id).activitySurvey = s;
+        if (id && map.has(id) && !map.get(id).activitySurvey) map.get(id).activitySurvey = s;
       });
-      Object.keys(s.memberInterpretations || {}).forEach((id) => {
+      Object.keys(s.memberInterpretations || {}).forEach((rawId) => {
+        const id = normId(rawId);
         ensure(id);
-        if (!map.get(id).activitySurvey) map.get(id).activitySurvey = s;
+        if (id && map.has(id) && !map.get(id).activitySurvey) map.get(id).activitySurvey = s;
       });
-      Object.keys(s.memberSubmissions || {}).forEach((id) => {
-        ensure(id, s.memberSubmissions[id]?.studentName);
-        if (!map.get(id).activitySurvey) map.get(id).activitySurvey = s;
+      Object.keys(s.memberSubmissions || {}).forEach((rawId) => {
+        const id = normId(rawId);
+        ensure(id, s.memberSubmissions[rawId]?.studentName);
+        if (id && map.has(id) && !map.get(id).activitySurvey) map.get(id).activitySurvey = s;
       });
       (s.individualSubmissions || []).forEach((sub) => {
-        ensure(sub.studentId, sub.studentName);
-        if (!map.get(sub.studentId).activitySurvey) map.get(sub.studentId).activitySurvey = s;
+        const id = normId(sub.studentId);
+        ensure(id, sub.studentName);
+        if (id && map.has(id) && !map.get(id).activitySurvey) map.get(id).activitySurvey = s;
       });
     });
 
-    // 독립 컬렉션(submissions)에 저장된 학생들도 빠짐없이 수집 (모둠에서 튕겼더라도 점수 보존)
     Object.values(submissionsMap).forEach((sub) => {
       if (sub.className === teacherClass && sub.studentId) {
-        ensure(sub.studentId, sub.studentName);
-        if (!map.get(sub.studentId).activitySurvey && sub.surveyId) {
+        const id = normId(sub.studentId);
+        ensure(id, sub.studentName);
+        if (id && map.has(id) && !map.get(id).activitySurvey && sub.surveyId) {
           const matchedS = surveys.find((s) => s.id === sub.surveyId);
-          if (matchedS) map.get(sub.studentId).activitySurvey = matchedS;
+          if (matchedS) map.get(id).activitySurvey = matchedS;
         }
       }
     });
@@ -1586,7 +1631,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
 
       const participatedList = [];
       surveys.forEach((item) => {
-        const found = (item.entries || []).find((e) => e.studentId === stu.studentId);
+        const found = (item.entries || []).find((e) => normId(e.studentId) === stu.studentId);
         if (found) {
           participatedList.push({ groupName: item.groupName, topic: item.topic, value: found.value, unit: item.unit });
         }
@@ -1595,7 +1640,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
       const totalAns = participatedList.length;
       const openLeft = surveys.filter((item) => {
         const ents = item.entries || [];
-        return !ents.some((e) => e.studentId === stu.studentId) && !(item.isLocked || ents.length >= MAX_SURVEY_RESPONSES || currentPhase === 2);
+        return !ents.some((e) => normId(e.studentId) === stu.studentId) && !(item.isLocked || ents.length >= MAX_SURVEY_RESPONSES || currentPhase === 2);
       }).length;
       const partScore = totalAns >= 6 || openLeft === 0 ? 20 : Math.round((totalAns / 6) * 20);
       const total100 = missionTotal + analysisScore + quizScore + partScore;
@@ -1663,7 +1708,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
 
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-1">1. 학생 모둠 직접 배정 · 이동 · 계정 초기화 ({allStudents.length}명)</h3>
-        <p className="text-xs text-slate-500 mb-3">중간에 튕겨서 <strong>미소속</strong>이 된 학생도 드롭다운에서 모둠을 선택해 <strong>[모둠 배정]</strong>을 누르면 즉시 해당 모둠원으로 복구됩니다.</p>
+        <p className="text-xs text-slate-500 mb-3">중간에 튕겨서 <strong>미소속</strong>이 된 학생도 드롭다운에서 모둠을 선택해 <strong>[모둠 배정]</strong>을 누르면 즉시 해당 모둠원으로 영구 배정됩니다.</p>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-center border">
             <thead className="bg-slate-100 font-bold border-b"><tr><th className="py-2 border-r">학번</th><th className="py-2 border-r">이름</th><th className="py-2 border-r">현재 소속</th><th className="py-2 border-r">모둠 배정 / 이동</th><th className="py-2">관리</th></tr></thead>
