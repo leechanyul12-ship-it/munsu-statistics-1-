@@ -82,8 +82,17 @@ function getStudentRubric(survey, studentId) {
   return Number(survey.rubricAnalysis ?? 20);
 }
 
-function getStudentSubmission(survey, studentId) {
-  if (!survey || !studentId) return null;
+// 독립 컬렉션(submissions) 최우선 조회 + 기존 모둠 문서 내 제출 기록(memberSubmissions / individualSubmissions) 하위 호환
+function getStudentSubmission(survey, studentId, submissionsMap = {}, className = '') {
+  if (!studentId) return null;
+  const cls = className || survey?.className || '';
+  if (cls && submissionsMap[`${cls}_${studentId}`]) {
+    return submissionsMap[`${cls}_${studentId}`];
+  }
+  if (submissionsMap[studentId]) {
+    return submissionsMap[studentId];
+  }
+  if (!survey) return null;
   if (survey.memberSubmissions && survey.memberSubmissions[studentId]) {
     return survey.memberSubmissions[studentId];
   }
@@ -134,6 +143,7 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
 
   const [surveys, setSurveys] = useState([]);
+  const [submissionsMap, setSubmissionsMap] = useState({});
   const [classSettings, setClassSettings] = useState({});
   const [loading, setLoading] = useState(true);
 
@@ -166,7 +176,7 @@ export default function App() {
       setSurveys(list);
       setLoading(false);
     }, (err) => {
-      console.error('Firestore 구독 오류:', err);
+      console.error('Firestore surveys 구독 오류:', err);
       setLoading(false);
     });
 
@@ -175,7 +185,21 @@ export default function App() {
       snap.docs.forEach((d) => { map[d.id] = d.data(); });
       setClassSettings(map);
     });
-    return () => { unsub1(); unsub2(); };
+
+    // 학생 개인평가 전용 독립 컬렉션 구독 (동시 제출 유실 0% 보장)
+    const unsub3 = onSnapshot(collection(db, 'submissions'), (snap) => {
+      const map = {};
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        map[d.id] = { id: d.id, ...data };
+        if (data.className && data.studentId) {
+          map[`${data.className}_${data.studentId}`] = { id: d.id, ...data };
+        }
+      });
+      setSubmissionsMap(map);
+    });
+
+    return () => { unsub1(); unsub2(); unsub3(); };
   }, []);
 
   useEffect(() => {
@@ -209,6 +233,11 @@ export default function App() {
     clsSurveys.forEach((s) => {
       (s.memberList || []).forEach((m) => known.set(m.studentId, m.studentName));
       (s.entries || []).forEach((ent) => known.set(ent.studentId, ent.studentName));
+    });
+    Object.values(submissionsMap).forEach((sub) => {
+      if (sub.className === parsed.className && sub.studentId && sub.studentName) {
+        known.set(sub.studentId, sub.studentName);
+      }
     });
 
     if (known.has(parsed.studentId) && known.get(parsed.studentId) !== cleanName) {
@@ -334,7 +363,6 @@ export default function App() {
     }
   };
 
-  // 1차시 및 2차시 모두 정원(5명) 미만이면 비밀번호 확인 후 자율 합류 가능
   const handleJoinGroup = async (survey, e) => {
     e.stopPropagation();
     if (!currentUser || myGroup) return;
@@ -432,7 +460,15 @@ export default function App() {
 
       <main className="max-w-6xl mx-auto px-4 py-6">
         {isTeacherMode && (
-          <TeacherDashboard teacherClass={teacherClass} setTeacherClass={setTeacherClass} surveys={classSurveys} allSurveys={surveys} currentPhase={currentPhase} classSettings={classSettings} />
+          <TeacherDashboard
+            teacherClass={teacherClass}
+            setTeacherClass={setTeacherClass}
+            surveys={classSurveys}
+            allSurveys={surveys}
+            submissionsMap={submissionsMap}
+            currentPhase={currentPhase}
+            classSettings={classSettings}
+          />
         )}
 
         {!isTeacherMode && currentUser && !isCreating && (
@@ -569,7 +605,6 @@ export default function App() {
                           <span className="flex items-center gap-0.5 text-rose-500"><Heart className="w-3.5 h-3.5 fill-rose-500" /> {s.likes || 0}</span>
                         </div>
                         <div className="flex items-center gap-2">
-                          {/* 1차시뿐만 아니라 2차시(currentPhase === 2)에서도 빈자리가 있으면 비밀번호 입력 후 합류 가능 */}
                           {!myGroup && members.length < MAX_GROUP_MEMBERS && (
                             <button onClick={(e) => handleJoinGroup(s, e)} className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-2.5 py-1 rounded-lg">
                               <UserPlus className="w-3.5 h-3.5" /> 모둠 합류
@@ -587,7 +622,15 @@ export default function App() {
         )}
 
         {!isTeacherMode && !isCreating && currentSurvey && currentUser && (
-          <SurveyWorkspace survey={currentSurvey} classSurveys={classSurveys} currentUser={currentUser} currentPhase={currentPhase} myTotalAnswered={myPartStats.totalAnswered} onBack={() => updateSelectedId(null)} />
+          <SurveyWorkspace
+            survey={currentSurvey}
+            classSurveys={classSurveys}
+            submissionsMap={submissionsMap}
+            currentUser={currentUser}
+            currentPhase={currentPhase}
+            myTotalAnswered={myPartStats.totalAnswered}
+            onBack={() => updateSelectedId(null)}
+          />
         )}
       </main>
 
@@ -649,7 +692,7 @@ function RawDataReferencePanel({ entries, unit }) {
   );
 }
 
-function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTotalAnswered, onBack }) {
+function SurveyWorkspace({ survey, classSurveys, submissionsMap, currentUser, currentPhase, myTotalAnswered, onBack }) {
   const [activeTab, setActiveTab] = useState('vote');
   const [singleVal, setSingleVal] = useState('');
   const [sortAsc, setSortAsc] = useState(false);
@@ -1041,7 +1084,15 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
       )}
 
       {activeTab === 'individual' && isMember && (
-        <IndividualTab survey={survey} classSurveys={classSurveys} currentUser={currentUser} currentPhase={currentPhase} stats={stats} freqTable={freqTable} />
+        <IndividualTab
+          survey={survey}
+          classSurveys={classSurveys}
+          submissionsMap={submissionsMap}
+          currentUser={currentUser}
+          currentPhase={currentPhase}
+          stats={stats}
+          freqTable={freqTable}
+        />
       )}
     </div>
   );
@@ -1194,13 +1245,16 @@ function GraphSection({ survey, freqTable, isMember, randomGraphMission, isHistC
   );
 }
 
-function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats, freqTable }) {
+/* =========================================================
+   탭 5: 개인별 평가 (독립 컬렉션 submissions/{반}_{학번}에 직접 저장 -> 유실 0%)
+   ========================================================= */
+function IndividualTab({ survey, classSurveys, submissionsMap, currentUser, currentPhase, stats, freqTable }) {
   const [insight, setInsight] = useState('');
   const [ans, setAns] = useState(['', '', '', '', '']);
   const [submitting, setSubmitting] = useState(false);
 
   const members = survey.memberList || [];
-  const mySubmission = getStudentSubmission(survey, currentUser.studentId);
+  const mySubmission = getStudentSubmission(survey, currentUser.studentId, submissionsMap, currentUser.className);
 
   const seed = Number(currentUser.studentId) || 1;
   const others = useMemo(() => classSurveys.filter((s) => s.id !== survey.id && (s.entries || []).length >= 3), [classSurveys, survey.id]);
@@ -1276,25 +1330,40 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
       });
 
       const payload = {
+        className: currentUser.className,
+        surveyId: survey.id,
+        groupName: survey.groupName,
         studentId: currentUser.studentId,
         studentName: currentUser.studentName,
         personalInsight: insight.trim(),
         quizScore,
         answers: ans.map((v) => v.trim()),
         details,
-        submittedAt: new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
+        submittedAt: new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }),
+        createdAt: Date.now()
       };
 
-      await updateDoc(doc(db, 'surveys', survey.id), {
-        [`memberSubmissions.${currentUser.studentId}`]: payload
-      });
+      // 1) 독립 전용 컬렉션(submissions/{반}_{학번})에 직접 저장 -> 타 학생과 동시 제출 충돌 0%
+      const docId = `${currentUser.className}_${currentUser.studentId}`;
+      await setDoc(doc(db, 'submissions', docId), payload);
+
+      // 2) 하위 호환을 위해 모둠 문서에도 병행 기록 (실패해도 독립 컬렉션에 이미 저장됨)
+      try {
+        await updateDoc(doc(db, 'surveys', survey.id), {
+          [`memberSubmissions.${currentUser.studentId}`]: payload
+        });
+      } catch {}
+
       alert(`${currentUser.studentName} 학생의 답안이 안전하게 저장되었습니다!`);
+    } catch (err) {
+      console.error('제출 저장 오류:', err);
+      alert(`제출 저장 중 오류가 발생했습니다: ${err.message}\n다시 한 번 제출하기를 눌러주세요.`);
     } finally {
       setSubmitting(false);
     }
   };
 
-  const submittedCount = members.filter((m) => !!getStudentSubmission(survey, m.studentId)).length;
+  const submittedCount = members.filter((m) => !!getStudentSubmission(survey, m.studentId, submissionsMap, currentUser.className)).length;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1311,7 +1380,7 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
               {currentUser.studentId} {currentUser.studentName} 학생 제출 완료!
             </h4>
             <p className="text-xs text-emerald-800">
-              제출 시각: <strong>{mySubmission.submittedAt}</strong> · 답안이 선생님 서버에 안전하게 저장되었습니다.
+              제출 시각: <strong>{mySubmission.submittedAt}</strong> · 답안이 독립 서버에 안전하게 저장되었습니다.
             </p>
             <div className="bg-white border border-emerald-200 rounded-xl p-3.5 text-left text-xs text-slate-700 mt-3">
               <p className="font-bold text-slate-500 mb-1">내가 제출한 소감:</p>
@@ -1356,7 +1425,7 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
               <textarea rows={3} required value={insight} onChange={(e) => setInsight(e.target.value)} className="w-full border rounded-lg p-3 text-sm" />
             </div>
             <button type="submit" disabled={submitting} className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white font-bold py-3 rounded-xl text-sm">
-              {submitting ? '저장 중...' : '개인별 평가 제출하기'}
+              {submitting ? '안전하게 저장 중...' : '개인별 평가 제출하기'}
             </button>
           </form>
         )}
@@ -1366,7 +1435,7 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
         <h4 className="font-bold text-base mb-3">모둠원 제출 현황 ({submittedCount}/{members.length}명)</h4>
         <div className="space-y-2">
           {members.map((m) => {
-            const sub = getStudentSubmission(survey, m.studentId);
+            const sub = getStudentSubmission(survey, m.studentId, submissionsMap, currentUser.className);
             return (
               <div key={m.studentId} className="border rounded-xl p-3 bg-slate-50 flex justify-between items-center text-xs">
                 <div><strong className="block">{m.studentId} {m.studentName}</strong><span className="text-slate-400">{sub ? `${sub.submittedAt} 제출 완료` : '미제출'}</span></div>
@@ -1380,7 +1449,7 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
   );
 }
 
-function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, currentPhase, classSettings }) {
+function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, submissionsMap, currentPhase, classSettings }) {
   const classes = ['1반', '2반', '3반', '4반', '5반', '6반'];
   const [moveTargets, setMoveTargets] = useState({});
   const [unitEdits, setUnitEdits] = useState({});
@@ -1389,17 +1458,24 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
   const handleSetPhase = (phase) => setDoc(doc(db, 'classSettings', teacherClass), { phase }, { merge: true });
 
   const handleStudentRubric = (s, studentId, val) => {
+    if (!s) return alert('먼저 학생을 모둠에 배정한 뒤 루브릭 점수를 입력하세요.');
     updateDoc(doc(db, 'surveys', s.id), {
       [`memberRubrics.${studentId}`]: Number(val)
     });
   };
 
+  // 독립 컬렉션(submissions) 및 모둠 문서 양쪽에서 제출 기록 초기화
   const handleResetSubmission = async (s, studentId, studentName) => {
     if (!window.confirm(`[${studentId} ${studentName}] 학생의 개인평가 제출 기록을 초기화하여 다시 풀 수 있게 할까요?`)) return;
-    await updateDoc(doc(db, 'surveys', s.id), {
-      [`memberSubmissions.${studentId}`]: deleteField(),
-      individualSubmissions: (s.individualSubmissions || []).filter((item) => item.studentId !== studentId)
-    });
+    try {
+      await deleteDoc(doc(db, 'submissions', `${teacherClass}_${studentId}`));
+    } catch {}
+    if (s) {
+      await updateDoc(doc(db, 'surveys', s.id), {
+        [`memberSubmissions.${studentId}`]: deleteField(),
+        individualSubmissions: (s.individualSubmissions || []).filter((item) => item.studentId !== studentId)
+      });
+    }
   };
 
   const handleUpdateUnit = async (s) => {
@@ -1447,6 +1523,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     }
   };
 
+  // 반 내 모든 활동 흔적(모둠원 명단, 설문 응답, 미션, 해석, 독립 컬렉션 submissions)에서 학생 전원 수집
   const allStudents = useMemo(() => {
     const map = new Map();
     const ensure = (id, name = '') => {
@@ -1481,8 +1558,19 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
       });
     });
 
+    // 독립 컬렉션(submissions)에 저장된 학생들도 빠짐없이 수집 (모둠에서 튕겼더라도 점수 보존)
+    Object.values(submissionsMap).forEach((sub) => {
+      if (sub.className === teacherClass && sub.studentId) {
+        ensure(sub.studentId, sub.studentName);
+        if (!map.get(sub.studentId).activitySurvey && sub.surveyId) {
+          const matchedS = surveys.find((s) => s.id === sub.surveyId);
+          if (matchedS) map.get(sub.studentId).activitySurvey = matchedS;
+        }
+      }
+    });
+
     return Array.from(map.values()).sort((a, b) => a.studentId.localeCompare(b.studentId));
-  }, [surveys]);
+  }, [surveys, submissionsMap, teacherClass]);
 
   const scoreRows = useMemo(() => {
     return allStudents.map((stu) => {
@@ -1493,7 +1581,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
 
       const personalReportText = targetS ? getStudentInterpretation(targetS, stu.studentId) : '';
       const analysisScore = targetS ? getStudentRubric(targetS, stu.studentId) : 0;
-      const sub = targetS ? getStudentSubmission(targetS, stu.studentId) : null;
+      const sub = getStudentSubmission(targetS, stu.studentId, submissionsMap, teacherClass);
       const quizScore = sub ? Number(sub.quizScore) : 0;
 
       const participatedList = [];
@@ -1536,7 +1624,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         insight: sub?.personalInsight || ''
       };
     });
-  }, [allStudents, surveys, currentPhase, teacherClass]);
+  }, [allStudents, surveys, submissionsMap, currentPhase, teacherClass]);
 
   const downloadCsv = () => {
     const headers = ['반', '학번', '이름', '소속모둠', '조사주제', '개인평가제출', '줄기와잎(6)', '도수분포표(7)', '그래프랜덤(7)', '직접제작합계(20)', '개인해석루브릭(20)', '개인맞춤퀴즈(40)', '설문참여횟수', '설문참여점수(20)', '최종총점(100)', '30점환산', 'Q1답안', 'Q2답안', 'Q3답안', 'Q4답안', 'Q5답안', '개인해석결과서본문', '개인소감'];
@@ -1672,7 +1760,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
 
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-1">4. 개인별 최종 성적표 및 전체 활동 과정 상세 조회 ({scoreRows.length}명)</h3>
-        <p className="text-xs text-slate-500 mb-3">중간에 튕긴 미소속 학생 기록까지 모두 포함됩니다. <strong>[전체 과정 보기]</strong>를 누르면 줄기와 잎~개인평가까지 전 과정을 확인할 수 있습니다.</p>
+        <p className="text-xs text-slate-500 mb-3">독립 컬렉션(submissions)에 저장된 모든 평가 점수가 실시간 합산됩니다. <strong>[전체 과정 보기]</strong>를 누르면 줄기와 잎~개인평가까지 전 과정을 확인할 수 있습니다.</p>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-center border">
             <thead className="bg-slate-100 font-bold border-b">
@@ -1720,7 +1808,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                         >
                           <Eye className="w-3 h-3" /> {isInspecting ? '닫기' : '전체 과정 보기'}
                         </button>
-                        {r.submission && r.survey && (
+                        {r.submission && (
                           <button
                             type="button"
                             onClick={() => handleResetSubmission(r.survey, r.studentId, r.studentName)}
