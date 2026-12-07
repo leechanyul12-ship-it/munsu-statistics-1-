@@ -72,7 +72,6 @@ function getStudentRubric(survey, studentId) {
   return Number(survey.rubricAnalysis ?? 20);
 }
 
-// 신규 학번별 독립 저장(memberSubmissions)과 기존 배열(individualSubmissions) 모두 호환 조회
 function getStudentSubmission(survey, studentId) {
   if (!survey || !studentId) return null;
   if (survey.memberSubmissions && survey.memberSubmissions[studentId]) {
@@ -128,7 +127,6 @@ export default function App() {
   const [classSettings, setClassSettings] = useState({});
   const [loading, setLoading] = useState(true);
 
-  // 새로고침·모바일 화면 잠금 해제 후에도 현재 모둠 방 위치 유지
   const [selectedId, setSelectedId] = useState(() => {
     try { return sessionStorage.getItem('munsu_stats_selected_id') || null; } catch { return null; }
   });
@@ -163,7 +161,6 @@ export default function App() {
     return () => { unsub1(); unsub2(); };
   }, []);
 
-  // 삭제된 방 ID가 sessionStorage에 남아있을 경우 안전하게 목록으로 복귀
   useEffect(() => {
     if (!loading && selectedId && surveys.length > 0 && !surveys.some((s) => s.id === selectedId)) {
       updateSelectedId(null);
@@ -283,7 +280,6 @@ export default function App() {
     updateSelectedId(docRef.id);
   };
 
-  // arrayUnion 원자적 연산으로 동시 합류 시 덮어쓰기 튕김 현상 원천 방지
   const handleJoinGroup = async (survey, e) => {
     e.stopPropagation();
     if (!currentUser || myGroup) return;
@@ -631,7 +627,6 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
     }
   };
 
-  // 강퇴 권한을 모둠장(isLeader) 전용으로 제한 + 이미 제출한 평가 기록은 보존
   const handleKickMember = async (target) => {
     if (!isLeader) return alert('모둠장만 모둠원을 제외할 수 있습니다.');
     if (target.studentId === survey.leaderId) return alert('모둠장은 강퇴할 수 없습니다.');
@@ -642,7 +637,6 @@ function SurveyWorkspace({ survey, classSurveys, currentUser, currentPhase, myTo
     });
   };
 
-  // arrayUnion 적용으로 여러 명이 동시에 투표해도 응답 누락 방지
   const handleAddVote = async (e) => {
     e.preventDefault();
     if (isSurveyClosed || entries.length >= MAX_SURVEY_RESPONSES) return alert('종료(마감)된 설문입니다.');
@@ -1136,9 +1130,6 @@ function GraphSection({ survey, freqTable, isMember, randomGraphMission, isHistC
   );
 }
 
-/* =========================================================
-   탭 5: 개인별 평가 (학번별 독립 저장 · 제출 완료 잠금 · 상세 답안 기록)
-   ========================================================= */
 function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats, freqTable }) {
   const [insight, setInsight] = useState('');
   const [ans, setAns] = useState(['', '', '', '', '']);
@@ -1200,7 +1191,6 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
 
   const questions = [q1, q2, q3, q4, q5];
 
-  // 학번별 독립 필드에 저장하여 동시 제출 시 친구 기록 덮어쓰기 100% 차단 + 상세 답안 저장
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (submitting || mySubmission) return;
@@ -1326,6 +1316,13 @@ function IndividualTab({ survey, classSurveys, currentUser, currentPhase, stats,
   );
 }
 
+/* =========================================================
+   교사 관리자 대시보드
+   1. 미소속 학생 직접 모둠 배정 / 이동 / 강퇴 / 초기화
+   2. 모둠별 단위 수정
+   3. 개인별 자료 해석 결과서 확인 및 루브릭 채점
+   4. 미소속(튕김) 학생 포함 전원 성적표 + 전체 수행 과정 상세 조회
+   ========================================================= */
 function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, currentPhase, classSettings }) {
   const classes = ['1반', '2반', '3반', '4반', '5반', '6반'];
   const [moveTargets, setMoveTargets] = useState({});
@@ -1340,7 +1337,6 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     });
   };
 
-  // 교사 전용: 특정 학생의 개인평가 제출 기록 초기화 (재응시 허용)
   const handleResetSubmission = async (s, studentId, studentName) => {
     if (!window.confirm(`[${studentId} ${studentName}] 학생의 개인평가 제출 기록을 초기화하여 다시 풀 수 있게 할까요?`)) return;
     await updateDoc(doc(db, 'surveys', s.id), {
@@ -1363,17 +1359,22 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     });
   };
 
-  const handleMove = async (fromS, stu) => {
+  // 미소속 학생 직접 배정 + 기존 소속 학생 모둠 이동 모두 처리
+  const handleAssignOrMove = async (fromS, stu) => {
     const destId = moveTargets[stu.studentId];
     const destS = surveys.find((s) => s.id === destId);
-    if (!destS || destS.id === fromS.id) return alert('이동할 모둠을 선택하세요.');
-    if ((destS.memberList || []).length >= MAX_GROUP_MEMBERS) return alert('대상 모둠 정원 초과');
-    await updateDoc(doc(db, 'surveys', fromS.id), {
-      memberList: (fromS.memberList || []).filter((m) => m.studentId !== stu.studentId)
-    });
+    if (!destS || (fromS && destS.id === fromS.id)) return alert('배정할 대상 모둠을 선택하세요.');
+    if ((destS.memberList || []).length >= MAX_GROUP_MEMBERS) return alert(`대상 모둠 정원(${MAX_GROUP_MEMBERS}명)이 가득 찼습니다.`);
+
+    if (fromS) {
+      await updateDoc(doc(db, 'surveys', fromS.id), {
+        memberList: (fromS.memberList || []).filter((m) => m.studentId !== stu.studentId)
+      });
+    }
     await updateDoc(doc(db, 'surveys', destS.id), {
       memberList: arrayUnion({ studentId: stu.studentId, studentName: stu.studentName, role: '모둠원' })
     });
+    setMoveTargets({ ...moveTargets, [stu.studentId]: '' });
   };
 
   const handleResetAccount = async (studentId, studentName) => {
@@ -1390,52 +1391,107 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
     }
   };
 
+  // 반 내 모든 흔적(모둠원 명단, 설문 응답, 개인 미션, 개인 해석, 개인평가 제출)에서 학생 전원 수집
   const allStudents = useMemo(() => {
     const map = new Map();
+    const ensure = (id, name = '') => {
+      if (!id) return;
+      if (!map.has(id)) map.set(id, { studentId: id, studentName: name || '이름미상', group: null, activitySurvey: null, role: '미소속' });
+      else if (name && map.get(id).studentName === '이름미상') map.get(id).studentName = name;
+    };
+
     surveys.forEach((s) => {
-      (s.memberList || []).forEach((m) => map.set(m.studentId, { ...m, group: s }));
-      (s.entries || []).forEach((e) => { if (!map.has(e.studentId)) map.set(e.studentId, { studentId: e.studentId, studentName: e.studentName, group: null, role: '미소속' }); });
+      (s.memberList || []).forEach((m) => {
+        ensure(m.studentId, m.studentName);
+        map.get(m.studentId).group = s;
+        map.get(m.studentId).activitySurvey = s;
+        map.get(m.studentId).role = m.role || '모둠원';
+      });
+      (s.entries || []).forEach((e) => ensure(e.studentId, e.studentName));
+      Object.keys(s.memberMissions || {}).forEach((id) => {
+        ensure(id);
+        if (!map.get(id).activitySurvey) map.get(id).activitySurvey = s;
+      });
+      Object.keys(s.memberInterpretations || {}).forEach((id) => {
+        ensure(id);
+        if (!map.get(id).activitySurvey) map.get(id).activitySurvey = s;
+      });
+      Object.keys(s.memberSubmissions || {}).forEach((id) => {
+        ensure(id, s.memberSubmissions[id]?.studentName);
+        if (!map.get(id).activitySurvey) map.get(id).activitySurvey = s;
+      });
+      (s.individualSubmissions || []).forEach((sub) => {
+        ensure(sub.studentId, sub.studentName);
+        if (!map.get(sub.studentId).activitySurvey) map.get(sub.studentId).activitySurvey = s;
+      });
     });
+
     return Array.from(map.values()).sort((a, b) => a.studentId.localeCompare(b.studentId));
   }, [surveys]);
 
+  // 소속 모둠이 있는 학생 + 중간에 튕긴 미소속 학생까지 모두 포함하여 성적 및 전체 과정 데이터 생성
   const scoreRows = useMemo(() => {
-    const rows = [];
-    surveys.forEach((s) => {
-      const rk = s.randomGraphMission || 'hist';
-      (s.memberList || []).forEach((m) => {
-        const st = getStudentMission(s, m.studentId);
-        const missionTotal = (st.stem ? 6 : 0) + (st.table ? 7 : 0) + (st[rk] ? 7 : 0);
-        const analysisScore = getStudentRubric(s, m.studentId);
-        const personalReportText = getStudentInterpretation(s, m.studentId);
-        const sub = getStudentSubmission(s, m.studentId);
-        const quizScore = sub ? Number(sub.quizScore) : 0;
-        const totalAns = surveys.filter((item) => (item.entries || []).some((e) => e.studentId === m.studentId)).length;
-        const openLeft = surveys.filter((item) => {
-          const ents = item.entries || [];
-          return !ents.some((e) => e.studentId === m.studentId) && !(item.isLocked || ents.length >= MAX_SURVEY_RESPONSES || currentPhase === 2);
-        }).length;
-        const partScore = totalAns >= 6 || openLeft === 0 ? 20 : Math.round((totalAns / 6) * 20);
-        const total100 = missionTotal + analysisScore + quizScore + partScore;
-        rows.push({
-          survey: s,
-          className: s.className, studentId: m.studentId, studentName: m.studentName, groupName: s.groupName, topic: s.topic,
-          submitted: sub ? '제출' : '미제출', submission: sub,
-          missionTotal, analysisScore, personalReportText,
-          quizScore, totalAns, partScore,
-          total100, converted30: Number(((total100 / 100) * 30).toFixed(1)), insight: sub?.personalInsight || ''
-        });
+    return allStudents.map((stu) => {
+      const targetS = stu.group || stu.activitySurvey;
+      const rk = targetS?.randomGraphMission || 'hist';
+      const st = targetS ? getStudentMission(targetS, stu.studentId) : { stem: false, table: false, hist: false, poly: false };
+      const missionTotal = (st.stem ? 6 : 0) + (st.table ? 7 : 0) + (st[rk] ? 7 : 0);
+
+      const personalReportText = targetS ? getStudentInterpretation(targetS, stu.studentId) : '';
+      const analysisScore = targetS ? getStudentRubric(targetS, stu.studentId) : 0;
+      const sub = targetS ? getStudentSubmission(targetS, stu.studentId) : null;
+      const quizScore = sub ? Number(sub.quizScore) : 0;
+
+      // 학생이 참여한 설문 목록(모둠명 + 입력값) 추적
+      const participatedList = [];
+      surveys.forEach((item) => {
+        const found = (item.entries || []).find((e) => e.studentId === stu.studentId);
+        if (found) {
+          participatedList.push({ groupName: item.groupName, topic: item.topic, value: found.value, unit: item.unit });
+        }
       });
+
+      const totalAns = participatedList.length;
+      const openLeft = surveys.filter((item) => {
+        const ents = item.entries || [];
+        return !ents.some((e) => e.studentId === stu.studentId) && !(item.isLocked || ents.length >= MAX_SURVEY_RESPONSES || currentPhase === 2);
+      }).length;
+      const partScore = totalAns >= 6 || openLeft === 0 ? 20 : Math.round((totalAns / 6) * 20);
+      const total100 = missionTotal + analysisScore + quizScore + partScore;
+
+      return {
+        survey: targetS,
+        isUnassigned: !stu.group,
+        className: teacherClass,
+        studentId: stu.studentId,
+        studentName: stu.studentName,
+        groupName: stu.group ? stu.group.groupName : (targetS ? `미소속(튕김 · ${targetS.groupName} 흔적)` : '미소속(튕김)'),
+        topic: targetS ? targetS.topic : '-',
+        submitted: sub ? '제출' : '미제출',
+        submission: sub,
+        missionStatus: st,
+        randomKey: rk,
+        missionTotal,
+        analysisScore,
+        personalReportText,
+        quizScore,
+        participatedList,
+        totalAns,
+        partScore,
+        total100,
+        converted30: Number(((total100 / 100) * 30).toFixed(1)),
+        insight: sub?.personalInsight || ''
+      };
     });
-    return rows.sort((a, b) => a.studentId.localeCompare(b.studentId));
-  }, [surveys, currentPhase]);
+  }, [allStudents, surveys, currentPhase, teacherClass]);
 
   const downloadCsv = () => {
-    const headers = ['반', '학번', '이름', '소속모둠', '조사주제', '개인평가제출', '직접제작미션(20)', '개인해석루브릭(20)', '개인맞춤퀴즈(40)', '설문참여횟수', '설문참여점수(20)', '최종총점(100)', '30점환산', 'Q1답안', 'Q2답안', 'Q3답안', 'Q4답안', 'Q5답안', '개인해석결과서본문', '개인소감'];
+    const headers = ['반', '학번', '이름', '소속모둠', '조사주제', '개인평가제출', '줄기와잎(6)', '도수분포표(7)', '그래프랜덤(7)', '직접제작합계(20)', '개인해석루브릭(20)', '개인맞춤퀴즈(40)', '설문참여횟수', '설문참여점수(20)', '최종총점(100)', '30점환산', 'Q1답안', 'Q2답안', 'Q3답안', 'Q4답안', 'Q5답안', '개인해석결과서본문', '개인소감'];
     const lines = [headers.join(','), ...scoreRows.map((r) => {
       const aList = r.submission?.answers || ['', '', '', '', ''];
       return [
         r.className, r.studentId, r.studentName, `"${r.groupName}"`, `"${r.topic.replace(/"/g, '""')}"`, r.submitted,
+        r.missionStatus.stem ? 6 : 0, r.missionStatus.table ? 7 : 0, r.missionStatus[r.randomKey] ? 7 : 0,
         r.missionTotal, r.analysisScore, r.quizScore, r.totalAns, r.partScore, r.total100, r.converted30,
         `"${aList[0] ?? ''}"`, `"${aList[1] ?? ''}"`, `"${aList[2] ?? ''}"`, `"${aList[3] ?? ''}"`, `"${aList[4] ?? ''}"`,
         `"${r.personalReportText.replace(/"/g, '""')}"`, `"${r.insight.replace(/"/g, '""')}"`
@@ -1464,25 +1520,40 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
+      {/* 1. 학생 배정 · 모둠 이동 · 계정 초기화 (미소속 학생 직접 모둠 배정 지원) */}
       <div className="bg-white rounded-2xl border p-5">
-        <h3 className="font-bold text-base mb-3">1. 학생 계정 초기화 · 모둠 이동 · 강퇴 ({allStudents.length}명)</h3>
+        <h3 className="font-bold text-base mb-1">1. 학생 모둠 직접 배정 · 이동 · 계정 초기화 ({allStudents.length}명)</h3>
+        <p className="text-xs text-slate-500 mb-3">중간에 튕겨서 <strong>미소속</strong>이 된 학생도 드롭다운에서 모둠을 선택해 <strong>[모둠 배정]</strong>을 누르면 즉시 해당 모둠원으로 복구됩니다.</p>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-center border">
-            <thead className="bg-slate-100 font-bold border-b"><tr><th className="py-2 border-r">학번</th><th className="py-2 border-r">이름</th><th className="py-2 border-r">소속</th><th className="py-2 border-r">모둠 이동</th><th className="py-2">관리</th></tr></thead>
+            <thead className="bg-slate-100 font-bold border-b"><tr><th className="py-2 border-r">학번</th><th className="py-2 border-r">이름</th><th className="py-2 border-r">현재 소속</th><th className="py-2 border-r">모둠 배정 / 이동</th><th className="py-2">관리</th></tr></thead>
             <tbody className="divide-y">
               {allStudents.map((stu) => (
-                <tr key={stu.studentId}>
+                <tr key={stu.studentId} className={!stu.group ? 'bg-rose-50/40' : ''}>
                   <td className="py-1.5 border-r">{stu.studentId}</td>
                   <td className="py-1.5 border-r font-bold">{stu.studentName}</td>
-                  <td className="py-1.5 border-r">{stu.group ? stu.group.groupName : '미소속'}</td>
-                  <td className="p-1 border-r">
+                  <td className="py-1.5 border-r">
                     {stu.group ? (
+                      <span className="font-bold text-indigo-700">{stu.group.groupName}</span>
+                    ) : (
+                      <span className="bg-rose-100 text-rose-800 px-2 py-0.5 rounded font-bold">미소속 (튕김)</span>
+                    )}
+                  </td>
+                  <td className="p-1 border-r">
+                    {surveys.length > 0 ? (
                       <div className="flex justify-center gap-1">
-                        <select value={moveTargets[stu.studentId] || ''} onChange={(e) => setMoveTargets({ ...moveTargets, [stu.studentId]: e.target.value })} className="border rounded px-1.5 py-0.5">
-                          <option value="">선택</option>
-                          {surveys.filter((s) => s.id !== stu.group.id).map((s) => <option key={s.id} value={s.id}>{s.groupName}</option>)}
+                        <select value={moveTargets[stu.studentId] || ''} onChange={(e) => setMoveTargets({ ...moveTargets, [stu.studentId]: e.target.value })} className="border rounded px-1.5 py-0.5 bg-white">
+                          <option value="">모둠 선택</option>
+                          {surveys.filter((s) => !stu.group || s.id !== stu.group.id).map((s) => (
+                            <option key={s.id} value={s.id}>{s.groupName} ({(s.memberList || []).length}/{MAX_GROUP_MEMBERS}명)</option>
+                          ))}
                         </select>
-                        <button onClick={() => handleMove(stu.group, stu)} className="bg-indigo-600 text-white px-2 py-0.5 rounded font-bold inline-flex items-center gap-0.5"><ArrowRightLeft className="w-3 h-3" /> 이동</button>
+                        <button
+                          onClick={() => handleAssignOrMove(stu.group, stu)}
+                          className={`text-white px-2.5 py-0.5 rounded font-bold inline-flex items-center gap-0.5 ${stu.group ? 'bg-indigo-600' : 'bg-emerald-600'}`}
+                        >
+                          <ArrowRightLeft className="w-3 h-3" /> {stu.group ? '이동' : '모둠 배정'}
+                        </button>
                       </div>
                     ) : '-'}
                   </td>
@@ -1497,6 +1568,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
+      {/* 2. 모둠별 단위 수정 */}
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-3">2. 모둠별 단위 수정</h3>
         <div className="flex flex-wrap gap-3">
@@ -1516,6 +1588,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
         </div>
       </div>
 
+      {/* 3. 개인별 자료 해석 결과서 확인 및 루브릭 채점 */}
       <div className="bg-white rounded-2xl border p-5">
         <h3 className="font-bold text-base mb-3">3. 개인별 자료 해석 결과서 확인 및 루브릭 채점 (20점)</h3>
         <div className="space-y-2.5">
@@ -1524,30 +1597,33 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
               <div>
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-slate-900 text-sm">{r.studentId} {r.studentName}</span>
-                  <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded">{r.groupName}</span>
+                  <span className={`text-xs font-bold px-2 py-0.5 rounded ${r.isUnassigned ? 'bg-rose-100 text-rose-800' : 'bg-indigo-50 text-indigo-600'}`}>{r.groupName}</span>
                 </div>
                 <p className="text-xs text-slate-700 bg-slate-50 border rounded-lg p-2.5 mt-1.5 whitespace-pre-wrap">
                   {r.personalReportText || '미작성'}
                 </p>
               </div>
-              <select
-                value={r.analysisScore}
-                onChange={(e) => handleStudentRubric(r.survey, r.studentId, e.target.value)}
-                className="border rounded-lg px-3 py-1.5 text-xs font-bold h-fit shrink-0 bg-white"
-              >
-                <option value={20}>상 (20점)</option>
-                <option value={16}>중 (16점)</option>
-                <option value={12}>하 (12점)</option>
-                <option value={0}>미작성 (0점)</option>
-              </select>
+              {r.survey && (
+                <select
+                  value={r.analysisScore}
+                  onChange={(e) => handleStudentRubric(r.survey, r.studentId, e.target.value)}
+                  className="border rounded-lg px-3 py-1.5 text-xs font-bold h-fit shrink-0 bg-white"
+                >
+                  <option value={20}>상 (20점)</option>
+                  <option value={16}>중 (16점)</option>
+                  <option value={12}>하 (12점)</option>
+                  <option value={0}>미작성 (0점)</option>
+                </select>
+              )}
             </div>
           ))}
         </div>
       </div>
 
+      {/* 4. 개인별 최종 성적표 및 전체 활동 과정 상세 조회 (미소속/튕김 학생 포함 전원 표시) */}
       <div className="bg-white rounded-2xl border p-5">
-        <h3 className="font-bold text-base mb-1">4. 개인별 최종 성적표 및 제출 답안 상세 조회 ({scoreRows.length}명)</h3>
-        <p className="text-xs text-slate-500 mb-3">각 학생의 <strong>[답안 보기]</strong>를 누르면 Q1~Q5 입력값, 정답, O/X 결과 및 개인 소감을 확인할 수 있습니다.</p>
+        <h3 className="font-bold text-base mb-1">4. 개인별 최종 성적표 및 전체 활동 과정 상세 조회 ({scoreRows.length}명)</h3>
+        <p className="text-xs text-slate-500 mb-3">중간에 튕긴 미소속 학생 기록까지 모두 포함됩니다. <strong>[전체 과정 보기]</strong>를 누르면 줄기와 잎~개인평가까지 전 과정을 확인할 수 있습니다.</p>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-center border">
             <thead className="bg-slate-100 font-bold border-b">
@@ -1562,7 +1638,7 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                 <th className="py-2 border-r">설문(20)</th>
                 <th className="py-2 border-r bg-indigo-50">총점(100)</th>
                 <th className="py-2 border-r bg-emerald-50">30점환산</th>
-                <th className="py-2">제출 답안 · 관리</th>
+                <th className="py-2">전체 과정 · 관리</th>
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -1570,10 +1646,12 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                 const isInspecting = inspectStudentId === r.studentId;
                 return (
                   <React.Fragment key={r.studentId}>
-                    <tr>
+                    <tr className={r.isUnassigned ? 'bg-rose-50/40' : ''}>
                       <td className="py-1.5 border-r">{r.studentId}</td>
                       <td className="py-1.5 border-r font-bold">{r.studentName}</td>
-                      <td className="py-1.5 border-r">{r.groupName}</td>
+                      <td className="py-1.5 border-r">
+                        <span className={r.isUnassigned ? 'text-rose-700 font-bold' : ''}>{r.groupName}</span>
+                      </td>
                       <td className="py-1.5 border-r">
                         <span className={`px-1.5 py-0.5 rounded font-bold ${r.submission ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
                           {r.submitted}
@@ -1586,60 +1664,122 @@ function TeacherDashboard({ teacherClass, setTeacherClass, surveys, allSurveys, 
                       <td className="py-1.5 border-r font-extrabold text-indigo-700 bg-indigo-50/40">{r.total100}</td>
                       <td className="py-1.5 border-r font-extrabold text-emerald-700 bg-emerald-50/40">{r.converted30}</td>
                       <td className="p-1 flex justify-center gap-1">
-                        {r.submission ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setInspectStudentId(isInspecting ? null : r.studentId)}
-                              className="bg-indigo-600 text-white px-2 py-0.5 rounded font-bold inline-flex items-center gap-0.5"
-                            >
-                              <Eye className="w-3 h-3" /> {isInspecting ? '닫기' : '답안 보기'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleResetSubmission(r.survey, r.studentId, r.studentName)}
-                              title="평가 제출 초기화 (재응시 허용)"
-                              className="bg-slate-200 hover:bg-rose-100 text-slate-700 hover:text-rose-700 px-1.5 py-0.5 rounded font-bold inline-flex items-center gap-0.5"
-                            >
-                              <RotateCcw className="w-3 h-3" /> 재응시
-                            </button>
-                          </>
-                        ) : (
-                          <span className="text-slate-400">-</span>
+                        <button
+                          type="button"
+                          onClick={() => setInspectStudentId(isInspecting ? null : r.studentId)}
+                          className="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-0.5 rounded font-bold inline-flex items-center gap-0.5"
+                        >
+                          <Eye className="w-3 h-3" /> {isInspecting ? '닫기' : '전체 과정 보기'}
+                        </button>
+                        {r.submission && r.survey && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetSubmission(r.survey, r.studentId, r.studentName)}
+                            title="개인평가 제출 초기화 (재응시 허용)"
+                            className="bg-slate-200 hover:bg-rose-100 text-slate-700 hover:text-rose-700 px-1.5 py-0.5 rounded font-bold inline-flex items-center gap-0.5"
+                          >
+                            <RotateCcw className="w-3 h-3" /> 재응시
+                          </button>
                         )}
                       </td>
                     </tr>
-                    {isInspecting && r.submission && (
+
+                    {/* 학생 전체 활동 과정 아코디언 패널 (1단계 설문참여 ~ 5단계 개인평가까지 전부 출력) */}
+                    {isInspecting && (
                       <tr className="bg-indigo-50/40">
                         <td colSpan={11} className="p-4 text-left">
-                          <div className="bg-white border border-indigo-200 rounded-xl p-4 space-y-3">
-                            <div className="flex justify-between items-center border-b pb-2">
-                              <span className="font-extrabold text-sm text-indigo-900">
-                                📝 [{r.studentId} {r.studentName}] 개인평가 제출 답안 상세 ({r.submission.submittedAt} 제출 · 퀴즈 {r.quizScore}/40점)
-                              </span>
-                              <button onClick={() => setInspectStudentId(null)} className="text-xs text-slate-500 underline">닫기</button>
-                            </div>
-                            {r.submission.details ? (
-                              <div className="space-y-1.5">
-                                {r.submission.details.map((d, idx) => (
-                                  <div key={idx} className={`p-2.5 rounded-lg border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${d.isCorrect ? 'bg-emerald-50/60 border-emerald-200' : 'bg-rose-50/60 border-rose-200'}`}>
-                                    <span className="font-semibold text-slate-800">{d.q}</span>
-                                    <div className="flex items-center gap-3 shrink-0">
-                                      <span>학생 답안: <strong className="text-slate-900">{d.userAnswer}</strong></span>
-                                      <span>정답: <strong className="text-indigo-700">{d.correctAnswer}</strong></span>
-                                      <span className={`px-2 py-0.5 rounded font-extrabold ${d.isCorrect ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}>
-                                        {d.isCorrect ? 'O (+8점)' : 'X (0점)'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                ))}
+                          <div className="bg-white border-2 border-indigo-200 rounded-2xl p-5 space-y-4">
+                            <div className="flex flex-wrap justify-between items-center border-b pb-2.5 gap-2">
+                              <div>
+                                <span className="font-extrabold text-base text-indigo-950">
+                                  📋 [{r.studentId} {r.studentName}] 전체 수행평가 활동 이력
+                                </span>
+                                <span className="ml-2 text-xs font-bold text-slate-500">
+                                  소속: {r.groupName} · 총점 {r.total100}점 (30점 환산: {r.converted30}점)
+                                </span>
                               </div>
-                            ) : (
-                              <p className="text-xs text-slate-500">이전 버전 제출 기록 (점수: {r.quizScore}점)</p>
-                            )}
-                            <div className="bg-slate-50 border rounded-lg p-3 text-xs">
-                              <span className="font-bold text-slate-600 block mb-1">💡 학생이 작성한 통계적 사실 및 소감:</span>
-                              <p className="whitespace-pre-wrap text-slate-800">{r.submission.personalInsight}</p>
+                              <button onClick={() => setInspectStudentId(null)} className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded">닫기 ✕</button>
+                            </div>
+
+                            {/* 과정 1: 타 모둠 설문 참여 기록 */}
+                            <div className="bg-slate-50 border rounded-xl p-3.5 text-xs">
+                              <p className="font-extrabold text-slate-800 mb-1.5">
+                                ① 설문 참여 이력 ({r.totalAns}회 참여 · {r.partScore}/20점)
+                              </p>
+                              {r.participatedList.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {r.participatedList.map((p, i) => (
+                                    <span key={i} className="bg-white border border-slate-300 px-2.5 py-1 rounded-lg">
+                                      <strong>{p.groupName}</strong> ({p.topic}): <strong className="text-indigo-700">{p.value}{p.unit}</strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-slate-400">설문 참여 기록 없음</p>
+                              )}
+                            </div>
+
+                            {/* 과정 2: 통계 표현 3종 직접 제작 미션 통과 여부 */}
+                            <div className="bg-slate-50 border rounded-xl p-3.5 text-xs">
+                              <p className="font-extrabold text-slate-800 mb-1.5">
+                                ② 통계 표현 3종 직접 제작 ({r.missionTotal}/20점)
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                <span className={`px-2.5 py-1 rounded-lg font-bold border ${r.missionStatus.stem ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-white border-slate-200 text-slate-400'}`}>
+                                  1. 줄기와 잎 그림: {r.missionStatus.stem ? '✓ 통과 (6점)' : '미완료 (0점)'}
+                                </span>
+                                <span className={`px-2.5 py-1 rounded-lg font-bold border ${r.missionStatus.table ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-white border-slate-200 text-slate-400'}`}>
+                                  2. 도수분포표·상대도수: {r.missionStatus.table ? '✓ 통과 (7점)' : '미완료 (0점)'}
+                                </span>
+                                <span className={`px-2.5 py-1 rounded-lg font-bold border ${r.missionStatus[r.randomKey] ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-white border-slate-200 text-slate-400'}`}>
+                                  3. {r.randomKey === 'poly' ? '도수분포다각형(랜덤)' : '히스토그램(랜덤)'}: {r.missionStatus[r.randomKey] ? '✓ 통과 (7점)' : '미완료 (0점)'}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* 과정 3: 개인 자료 해석 결과서 */}
+                            <div className="bg-slate-50 border rounded-xl p-3.5 text-xs">
+                              <p className="font-extrabold text-slate-800 mb-1.5">
+                                ③ 개인 자료 해석 결과서 (루브릭 {r.analysisScore}/20점)
+                              </p>
+                              <div className="bg-white border rounded-lg p-3 whitespace-pre-wrap text-slate-700 leading-relaxed">
+                                {r.personalReportText || '아직 작성된 개인 자료 해석 결과서가 없습니다.'}
+                              </div>
+                            </div>
+
+                            {/* 과정 4: 개인별 맞춤형 퀴즈 5문항 및 개인 소감 */}
+                            <div className="bg-slate-50 border rounded-xl p-3.5 text-xs space-y-2.5">
+                              <p className="font-extrabold text-slate-800">
+                                ④ 개인별 맞춤형 5문항 평가 ({r.submission ? `${r.submission.submittedAt} 제출 · ${r.quizScore}/40점` : '미제출 · 0/40점'})
+                              </p>
+                              {r.submission ? (
+                                <>
+                                  {r.submission.details ? (
+                                    <div className="space-y-1.5">
+                                      {r.submission.details.map((d, idx) => (
+                                        <div key={idx} className={`p-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${d.isCorrect ? 'bg-emerald-50/70 border-emerald-200' : 'bg-rose-50/70 border-rose-200'}`}>
+                                          <span className="font-semibold text-slate-800">{d.q}</span>
+                                          <div className="flex items-center gap-3 shrink-0">
+                                            <span>학생 답안: <strong className="text-slate-900">{d.userAnswer}</strong></span>
+                                            <span>정답: <strong className="text-indigo-700">{d.correctAnswer}</strong></span>
+                                            <span className={`px-2 py-0.5 rounded font-extrabold ${d.isCorrect ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}>
+                                              {d.isCorrect ? 'O (+8점)' : 'X (0점)'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <p className="text-slate-500">이전 버전 제출 기록 (점수: {r.quizScore}점)</p>
+                                  )}
+                                  <div className="bg-white border rounded-lg p-3">
+                                    <span className="font-bold text-slate-600 block mb-1">💡 학생이 제출한 통계적 사실 및 소감:</span>
+                                    <p className="whitespace-pre-wrap text-slate-800">{r.submission.personalInsight}</p>
+                                  </div>
+                                </>
+                              ) : (
+                                <p className="text-slate-400">아직 5번 개인평가를 제출하지 않았습니다.</p>
+                              )}
                             </div>
                           </div>
                         </td>
