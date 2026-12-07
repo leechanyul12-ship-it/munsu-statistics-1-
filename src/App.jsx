@@ -22,7 +22,6 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-// 학교 무선망·방화벽 환경에서도 쓰기(addDoc)가 멈추지 않도록 LongPolling 강제 적용
 const db = initializeFirestore(app, {
   experimentalForceLongPolling: true
 });
@@ -161,7 +160,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    // orderBy 제거 후 클라이언트에서 안전 정렬 (Timestamp와 숫자 타입 혼용 시 누락 방지)
     const unsub1 = onSnapshot(collection(db, 'surveys'), (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       list.sort((a, b) => getCreatedTimeMs(a.createdAt) - getCreatedTimeMs(b.createdAt));
@@ -179,6 +177,12 @@ export default function App() {
     });
     return () => { unsub1(); unsub2(); };
   }, []);
+
+  useEffect(() => {
+    if (!loading && selectedId && surveys.length > 0 && !surveys.some((s) => s.id === selectedId)) {
+      updateSelectedId(null);
+    }
+  }, [loading, selectedId, surveys]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -256,7 +260,6 @@ export default function App() {
     return { totalAnswered, openLeft };
   }, [classSurveys, currentUser, currentPhase]);
 
-  // 완전 안정화된 모둠 생성 함수 (5초 타임아웃 + Date.now + 이름 중복 차단 해제)
   const handleCreateSurvey = async (e) => {
     e.preventDefault();
     if (creatingSubmit) return;
@@ -331,6 +334,7 @@ export default function App() {
     }
   };
 
+  // 1차시 및 2차시 모두 정원(5명) 미만이면 비밀번호 확인 후 자율 합류 가능
   const handleJoinGroup = async (survey, e) => {
     e.stopPropagation();
     if (!currentUser || myGroup) return;
@@ -438,7 +442,7 @@ export default function App() {
                 <span className="font-bold text-slate-500">내 모둠: </span>
                 {myGroup ? (
                   <button onClick={() => updateSelectedId(myGroup.id)} className="font-extrabold text-indigo-600 underline">{myGroup.groupName} 바로가기 →</button>
-                ) : <span className="text-rose-600 font-bold">미지정 (모둠 개설 또는 합류 필요)</span>}
+                ) : <span className="text-rose-600 font-bold">미지정 (아래 모둠 카드에서 [모둠 합류] 클릭)</span>}
               </div>
               <div>
                 <span className="font-bold text-slate-500">설문 참여: </span>
@@ -565,8 +569,11 @@ export default function App() {
                           <span className="flex items-center gap-0.5 text-rose-500"><Heart className="w-3.5 h-3.5 fill-rose-500" /> {s.likes || 0}</span>
                         </div>
                         <div className="flex items-center gap-2">
-                          {!myGroup && members.length < MAX_GROUP_MEMBERS && currentPhase === 1 && (
-                            <button onClick={(e) => handleJoinGroup(s, e)} className="flex items-center gap-1 bg-emerald-600 text-white font-bold px-2.5 py-1 rounded-lg"><UserPlus className="w-3.5 h-3.5" /> 모둠 합류</button>
+                          {/* 1차시뿐만 아니라 2차시(currentPhase === 2)에서도 빈자리가 있으면 비밀번호 입력 후 합류 가능 */}
+                          {!myGroup && members.length < MAX_GROUP_MEMBERS && (
+                            <button onClick={(e) => handleJoinGroup(s, e)} className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-2.5 py-1 rounded-lg">
+                              <UserPlus className="w-3.5 h-3.5" /> 모둠 합류
+                            </button>
                           )}
                           <span className="text-indigo-600 font-bold text-sm">입장 →</span>
                         </div>
