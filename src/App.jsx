@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { initializeApp } from 'firebase/app';
 import {
-  getFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, setDoc,
-  query, orderBy, serverTimestamp, arrayUnion, deleteField
+  initializeFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, setDoc,
+  arrayUnion, deleteField
 } from 'firebase/firestore';
 import {
   Plus, Users, BarChart3, Table2, FileText, Trash2, ArrowLeft, Printer,
@@ -22,7 +22,10 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-const db = getFirestore(app);
+// 학교 무선망·방화벽 환경에서도 쓰기(addDoc)가 멈추지 않도록 LongPolling 강제 적용
+const db = initializeFirestore(app, {
+  experimentalForceLongPolling: true
+});
 
 const TEACHER_PIN = '문수중12!';
 const MAX_CLASS_STUDENTS = 29;
@@ -46,6 +49,14 @@ function parseStudentId(rawId) {
   const stuNum = Number(clean.slice(2, 4));
   if (stuNum < 1 || stuNum > 35) return null;
   return { studentId: clean, className: `${clean[1]}반` };
+}
+
+function getCreatedTimeMs(createdAt) {
+  if (!createdAt) return 0;
+  if (typeof createdAt === 'number') return createdAt;
+  if (typeof createdAt.toMillis === 'function') return createdAt.toMillis();
+  if (createdAt.seconds) return createdAt.seconds * 1000;
+  return 0;
 }
 
 function getStudentMission(survey, studentId) {
@@ -150,10 +161,17 @@ export default function App() {
   };
 
   useEffect(() => {
-    const unsub1 = onSnapshot(query(collection(db, 'surveys'), orderBy('createdAt', 'asc')), (snap) => {
-      setSurveys(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    // orderBy 제거 후 클라이언트에서 안전 정렬 (Timestamp와 숫자 타입 혼용 시 누락 방지)
+    const unsub1 = onSnapshot(collection(db, 'surveys'), (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => getCreatedTimeMs(a.createdAt) - getCreatedTimeMs(b.createdAt));
+      setSurveys(list);
+      setLoading(false);
+    }, (err) => {
+      console.error('Firestore 구독 오류:', err);
       setLoading(false);
     });
+
     const unsub2 = onSnapshot(collection(db, 'classSettings'), (snap) => {
       const map = {};
       snap.docs.forEach((d) => { map[d.id] = d.data(); });
@@ -161,12 +179,6 @@ export default function App() {
     });
     return () => { unsub1(); unsub2(); };
   }, []);
-
-  useEffect(() => {
-    if (!loading && selectedId && surveys.length > 0 && !surveys.some((s) => s.id === selectedId)) {
-      updateSelectedId(null);
-    }
-  }, [loading, selectedId, surveys]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -244,12 +256,17 @@ export default function App() {
     return { totalAnswered, openLeft };
   }, [classSurveys, currentUser, currentPhase]);
 
-  // 모둠 생성 (오류 처리, 중복 클릭 방지, 중복 모둠명 차단)
+  // 완전 안정화된 모둠 생성 함수 (5초 타임아웃 + Date.now + 이름 중복 차단 해제)
   const handleCreateSurvey = async (e) => {
     e.preventDefault();
     if (creatingSubmit) return;
     if (!currentUser) return alert('로그인 정보가 없습니다. 다시 로그인해 주세요.');
-    if (myGroup) return alert(`이미 [${myGroup.groupName}]에 소속되어 있어 새 모둠을 만들 수 없습니다.`);
+    if (myGroup) {
+      alert(`이미 [${myGroup.groupName}]에 소속되어 있습니다. 해당 모둠으로 이동합니다.`);
+      setIsCreating(false);
+      updateSelectedId(myGroup.id);
+      return;
+    }
     if (classSurveys.length >= MAX_GROUPS_PER_CLASS) {
       return alert(`우리 반은 최대 ${MAX_GROUPS_PER_CLASS}개 모둠까지만 개설할 수 있습니다.`);
     }
@@ -265,14 +282,11 @@ export default function App() {
     if (!cleanUnit || /\d/.test(cleanUnit)) {
       return alert('단위 칸에는 숫자를 빼고 순수 단위만 입력해 주세요! (예: 10분 X → 분 O)');
     }
-    if (classSurveys.some((s) => s.groupName.trim() === cleanGroupName)) {
-      return alert(`우리 반에 이미 [${cleanGroupName}]이 존재합니다. 다른 모둠 이름을 입력해 주세요.`);
-    }
 
     setCreatingSubmit(true);
     try {
       const randomGraphMission = Math.random() < 0.5 ? 'hist' : 'poly';
-      const docRef = await addDoc(collection(db, 'surveys'), {
+      const newDocPayload = {
         className: currentUser.className,
         groupName: cleanGroupName,
         leaderId: currentUser.studentId,
@@ -291,8 +305,17 @@ export default function App() {
         memberSubmissions: {},
         likes: 0,
         comments: [],
-        createdAt: serverTimestamp()
-      });
+        createdAt: Date.now()
+      };
+
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('서버 응답 지연(5초 초과). 새로고침 후 다시 시도해 주세요.')), 5000)
+      );
+
+      const docRef = await Promise.race([
+        addDoc(collection(db, 'surveys'), newDocPayload),
+        timeoutPromise
+      ]);
 
       setGroupName('');
       setTopic('');
@@ -302,7 +325,7 @@ export default function App() {
       updateSelectedId(docRef.id);
     } catch (error) {
       console.error('모둠 생성 오류:', error);
-      alert(`모둠 생성 중 오류가 발생했습니다: ${error.message}\n(Firebase Firestore 규칙 또는 인터넷 연결을 확인해 주세요.)`);
+      alert(`모둠 방 생성 실패: ${error.message}`);
     } finally {
       setCreatingSubmit(false);
     }
@@ -441,11 +464,11 @@ export default function App() {
 
         {!isTeacherMode && isCreating && currentUser && (
           <div className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-6">
-            <button onClick={() => setIsCreating(false)} className="flex items-center gap-1 text-sm text-slate-500 mb-4"><ArrowLeft className="w-4 h-4" /> 돌아가기</button>
+            <button onClick={() => { setIsCreating(false); setCreatingSubmit(false); }} className="flex items-center gap-1 text-sm text-slate-500 mb-4"><ArrowLeft className="w-4 h-4" /> 돌아가기</button>
             <h2 className="text-xl font-bold mb-2">[{currentUser.className}] 새 모둠 개설 ({classSurveys.length + 1}/{MAX_GROUPS_PER_CLASS}모둠)</h2>
             {classSurveys.length > 0 && (
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 text-xs text-amber-900">
-                <p className="font-bold mb-1">⚠️ 이미 등록된 우리 반 모둠·주제 (중복 회피):</p>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 text-xs text-slate-700">
+                <p className="font-bold text-indigo-700 mb-1">📌 현재 개설된 우리 반 모둠 목록 (주제가 겹치지 않게 정하세요):</p>
                 {classSurveys.map((s) => <div key={s.id}>• {s.groupName}: {s.topic}</div>)}
               </div>
             )}
